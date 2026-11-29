@@ -362,8 +362,10 @@ function tableOf<T>(items: T[], columns: Array<[string, (item: T) => unknown]>):
 export function distanceSplits(records: Message[], splitMeters: number): DistanceSplit[] {
   const points: RecordPoint[] = [];
   for (const record of records) {
-    const point = pointOf(record, 0);
-    if (point.distance === undefined || seconds(record.timestamp) === undefined) continue;
+    const t = seconds(record.timestamp);
+    if (t === undefined) continue;
+    const point = pointOf(record, t);
+    if (point.distance === undefined) continue;
     points.push(point);
   }
 
