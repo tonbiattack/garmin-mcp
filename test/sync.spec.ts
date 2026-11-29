@@ -316,6 +316,23 @@ describe("Drive sync", () => {
     expect(drive.paths().length).toBe(new Set(drive.paths()).size);
   });
 
+  it("walks the backfill backwards from today so recent data arrives first", async () => {
+    await env.SYNC_KV.put("sync:state", JSON.stringify({ enabled: true, backfillDone: false, syncedActivityIds: [] }));
+    await env.SYNC_KV.put(
+      "google:tokens",
+      JSON.stringify({ refreshToken: "refresh", accessToken: "access", expiresAt: Date.now() + 3_600_000 }),
+    );
+    const drive = new FakeDrive();
+    installFetchMock(drive);
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Tokyo" });
+
+    const result = await runSync(syncEnv({ SYNC_BACKFILL_DAYS: "3", SYNC_MAX_DAYS_PER_RUN: "2" }), { trigger: "test" });
+    expect(result.status).toBe("ok");
+    expect(drive.paths()).toContain(`Garmin/daily/${today}.md`);
+    expect(drive.paths()).toContain("Garmin/latest-summary.md");
+    expect((await env.SYNC_KV.get<{ backfillDone: boolean }>("sync:state", "json"))?.backfillDone).toBe(false);
+  });
+
   it("does nothing while sync is disabled", async () => {
     await seedState(false);
     const drive = new FakeDrive();

@@ -80,15 +80,20 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
     const summaryDays = integer(env.SYNC_SUMMARY_DAYS, 90);
 
     const dailyData: DailyData[] = [];
-    let cursor = state.backfillDone ? addDays(todayDate, -2) : (state.dailyCursor ?? addDays(todayDate, -(backfillDays - 1)));
-    while (cursor <= todayDate && days < maxDays) {
+    // Backfill starts at today and walks backwards, so the newest data is
+    // available after the first run. Incremental runs then cover the last days.
+    const backfillStart = addDays(todayDate, -(backfillDays - 1));
+    let cursor = state.backfillDone ? addDays(todayDate, -2) : (state.dailyCursor ?? todayDate);
+    const step = state.backfillDone ? 1 : -1;
+    const inRange = (date: string) => (step === 1 ? date <= todayDate : date >= backfillStart);
+    while (inRange(cursor) && days < maxDays) {
       try {
         const data = await fetchDaily(garmin, cursor);
         dailyData.push(data);
         await drive.upload(`daily/${cursor}.md`, renderDaily(data, ctx), "text/markdown");
         days++;
         files++;
-        cursor = addDays(cursor, 1);
+        cursor = addDays(cursor, step);
         state.dailyCursor = cursor;
         await saveState(env, state);
       } catch (error) {
@@ -97,7 +102,7 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
         break;
       }
     }
-    if (!state.backfillDone && cursor > todayDate) {
+    if (!state.backfillDone && !inRange(cursor)) {
       state.backfillDone = true;
       await saveState(env, state);
     }
@@ -154,7 +159,7 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
     if (state.backfillDone || dailyData.some((day) => day.date === todayDate)) {
       await drive.upload(
         "latest-summary.md",
-        renderLatestSummary(dailyData.slice(-7), recent, ctx),
+        renderLatestSummary(dailyData.sort((left, right) => left.date.localeCompare(right.date)).slice(-7), recent, ctx),
         "text/markdown",
       );
       files++;
