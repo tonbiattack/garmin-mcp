@@ -445,6 +445,31 @@ describe("Drive sync", () => {
     expect((await env.SYNC_KV.get<{ backfillDone: boolean }>("sync:state", "json"))?.backfillDone).toBe(false);
   });
 
+  it("refreshes today and latest-summary while backfilling older days", async () => {
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Tokyo" });
+    const dateMinus = (days: number) => {
+      const value = new Date(`${today}T00:00:00Z`);
+      value.setUTCDate(value.getUTCDate() - days);
+      return value.toISOString().slice(0, 10);
+    };
+    await env.SYNC_KV.put(
+      "sync:state",
+      JSON.stringify({ enabled: true, backfillDone: false, dailyCursor: dateMinus(10), syncedActivityIds: [] }),
+    );
+    await env.SYNC_KV.put(
+      "google:tokens",
+      JSON.stringify({ refreshToken: "refresh", accessToken: "access", expiresAt: Date.now() + 3_600_000 }),
+    );
+    const drive = new FakeDrive();
+    installFetchMock(drive);
+
+    const result = await runSync(syncEnv({ SYNC_MAX_DAYS_PER_RUN: "1" }), { trigger: "test" });
+    expect(result.status).toBe("ok");
+    expect(drive.paths()).toContain(`Garmin/daily/${today}.md`);
+    expect(drive.paths()).toContain("Garmin/latest-summary.md");
+    expect(drive.fileAt("Garmin/latest-summary.md")!.content).toContain("HRV last night");
+  });
+
   it("does nothing while sync is disabled", async () => {
     await seedState(false);
     const drive = new FakeDrive();

@@ -107,6 +107,22 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
       await saveState(env, state);
     }
 
+    // The backfill walks into the past, so the newest days are not in this
+    // run's window after the first run. Refresh them every time so
+    // latest-summary.md and today's daily file stay current.
+    for (const date of [todayDate, addDays(todayDate, -1), addDays(todayDate, -2)]) {
+      if (dailyData.some((day) => day.date === date)) continue;
+      try {
+        const data = await fetchDaily(garmin, date);
+        dailyData.push(data);
+        await drive.upload(`daily/${date}.md`, renderDaily(data, ctx), "text/markdown");
+        files++;
+      } catch (error) {
+        errors.push(`recent daily ${date}: ${message(error)}`);
+      }
+    }
+    dailyData.sort((left, right) => left.date.localeCompare(right.date));
+
     const activityStart = addDays(todayDate, -(summaryDays - 1));
     const allActivities = await fetchActivities(garmin, activityStart, todayDate);
     const totals = {
@@ -156,10 +172,10 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
     }
 
     const recent = allActivities.filter((activity) => activityDate(activity) >= addDays(todayDate, -6));
-    if (state.backfillDone || dailyData.some((day) => day.date === todayDate)) {
+    if (dailyData.some((day) => day.date === todayDate)) {
       await drive.upload(
         "latest-summary.md",
-        renderLatestSummary(dailyData.sort((left, right) => left.date.localeCompare(right.date)).slice(-7), recent, ctx),
+        renderLatestSummary(dailyData.slice(-7), recent, ctx),
         "text/markdown",
       );
       files++;
