@@ -70,18 +70,22 @@ pnpm wrangler login --device
 
 `/authorize` は、自分のメールアドレスに届くワンタイムコードで保護します。パスワードは使いません。
 
-1. Cloudflare ダッシュボードで **Zero Trust** を開く。初回はチーム名の設定を求められる。
-2. **Integrations → Identity providers → Add new identity provider** で **One-time PIN** を追加する。
-   - 新しい Zero Trust 組織では OTP は自動追加されません。明示的に追加が必要です（[公式手順](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/)）。
-3. **Access controls → Applications → Create new application** を選び、**Self-hosted and private** → **Add public hostname** と進む。
-4. 次を設定する。
-   - **Domain:** `garmin-mcp.<あなたの workers.dev サブドメイン>.workers.dev`
-     - ドロップダウンに無い場合は **Switch to custom input** などでホスト名を直接入力する。`workers.dev` のホスト名やパスも Access の保護対象にできる（[Workers の Access ドキュメント](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)）。
-   - **Path:** `authorize`
-   - **Policy:** **Allow**、**Emails** に自分のメールアドレス
-   - **Authentication:** **One-time PIN** のみ。**Apply instant authentication** をオンにするとログイン画面を省略できる。
-   - **Session duration:** 24 hours など任意
-5. 作成後、アプリの **Overview** に表示される **Application Audience (AUD) tag** を控える。これが `ACCESS_AUD` になる。
+1. Cloudflare ダッシュボードで **Zero Trust** を開く。初回は Zero Trust の有効化が必要です。
+   - **Free プランでも請求先住所とカード情報の入力が必要でした**（2026-11-29 時点）。$0 の Free でも支払い方法の登録を求められます。チームドメイン（`<random>.cloudflareaccess.com`）は自動発行されました。
+2. **Integrations → Identity providers** を開き、**One-time PIN** が **ADDED** になっているか確認する。無ければ **Add new identity provider** で追加する。
+   - 新しい組織では Cloudflare IdP が既定で入り、OTP も追加済みのことがあります。公式手順は [One-time PIN login](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/)。
+3. **Access controls → Applications → Create new application** を選び、**Self-hosted and private** → **Continue** と進む。
+4. **Public hostnames** で **Switch to custom input** を選び、ホスト名とパスを 1 つの欄に入力する。
+   - 例: `garmin-mcp.<あなたの workers.dev サブドメイン>.workers.dev/authorize`
+   - `workers.dev` のホスト名やパスも Access の保護対象にできる（[Workers の Access ドキュメント](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)）。
+   - **Add public hostname** を押して追加する。
+5. **Access policies** で **Create new policy** を押し、次を設定して **Save policy**。
+   - **Policy name:** 任意（例: `Owner`）
+   - **Action:** **Allow**
+   - **Include:** **Emails** → 自分のメールアドレス
+6. **Authentication** で One-time PIN が有効になっていることを確認する。**Apply instant authentication** をオンにできるとログイン画面を省略できる。
+7. アプリ名（例: `garmin-mcp`）と **Session duration**（24 hours など）を設定し、**Create** を押す。
+8. 作成後、アプリの **Overview** に表示される **Application Audience (AUD) tag** を控える。これが `ACCESS_AUD` になる。
 
 うまくいかない場合:
 
@@ -107,7 +111,7 @@ ACCESS_AUD=<手順 4 の AUD タグ>
 pnpm wrangler deploy --secrets-file .env
 ```
 
-- 初回デプロイ時に KV 名前空間が自動作成され、その ID が `wrangler.jsonc` に書き戻されます（[Wrangler の automatic provisioning](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning)）。ID はアカウント固有なので、コミットするかは任意です。
+- 初回デプロイ時に KV 名前空間が自動作成されます（[Wrangler の automatic provisioning](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning)）。この環境では ID の `wrangler.jsonc` への書き戻しは行われませんでしたが、2 回目以降のデプロイでは `inherited` として同じ KV が使われました。書き戻された場合はアカウント固有の ID なので、コミットするかは任意です。
 - `ACCESS_AUD` が正しく設定されるまで `/authorize` は 403 を返します。先にデプロイして URL を確認し、その後 Access アプリを作る順番でも構いません。
 - 表示された URL の末尾に `/mcp` を付けたものが MCP の接続先です。
 
@@ -218,9 +222,13 @@ pnpm run deploy
 
 ## この手順の検証状況
 
-2026-11-29 時点で、このリポジトリの作業環境で次を確認しました。
+2026-11-29 時点で、このリポジトリの作業環境で実際に確認しました。
 
 - `pnpm check`（型チェック + 42 テスト）が成功。
-- `pnpm wrangler deploy --dry-run` が成功（バンドル約 2.4 MB / gzip 約 383 KB）。
-- `pnpm dev` で `/` が 200、`/mcp` が 401 と OAuth メタデータを返し、`/authorize` が Access の開発用 identity を通して OAuth の検証エラー（400）を返すこと。
-- 実際の Cloudflare アカウントへのデプロイと Access アプリの作成は、この作業環境では未実施です（Cloudflare の認証が切れていたため）。手順は公式ドキュメントと README の upstream 検証に基づきます。初回デプロイ時は、まず `pnpm wrangler deploy --dry-run` と `/` のヘルスチェックで切り分けてください。
+- `pnpm wrangler deploy` が成功（バンドル約 2.4 MB / gzip 約 383 KB）。KV 名前空間は初回デプロイで自動作成され、2 回目以降は同じ KV が `inherited` として使われた。
+- デプロイ後の公開 URL で `/` が 200、`/mcp` が 401 と OAuth メタデータを返した。
+- Cloudflare Access アプリを `garmin-mcp.<subdomain>.workers.dev/authorize` に作成し、One-time PIN とメールアドレスの Allow ポリシーを設定した。
+- `ACCESS_AUD` を Worker secret に設定した後、`/authorize` が `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/...` へ 302 リダイレクトされ、Access に保護されていることを確認した。`/mcp` は 401 のまま公開されている。
+- Garmin の実キーでの API 疎通とデータ取得は [Garmin Personal API のドキュメント](garmin-personal-api.md) に記録した。
+
+未実施: Access のワンタイムコードを使ったログイン完了と、同意画面の実操作（メールに届くコードが必要なため）。クライアント接続時に一度確認してください。

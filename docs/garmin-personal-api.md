@@ -63,18 +63,18 @@ The terms shown when creating the key, not this document, govern use. Read them 
 
 | Area | Endpoints used by this server | Status |
 |---|---|---|
-| Activities | `activitylist-service/activities/search/activities`, `activity-service/activity/{id}`, `.../workouts` | Code: search filters and compact totals tested; real-account result completeness unverified |
-| Activity file | `download-service/files/activity/{id}` | Code: FIT ZIP/bare FIT decoding, sessions, laps, per-km splits, zones and sampled timeline tested with synthetic FIT; real Garmin files unverified |
-| Daily wellness | `usersummary-service/usersummary/daily`, `v2/dailysummaries`, `stats/steps`, `stats/stress`, `stats/hydration` | Code: range splitting and compact views tested; real data unverified |
-| Heart rate and SpO2 | `wellness-service/wellness/dailyHeartRate`, `wellness/daily/spo2acclimation` | Code: daily heart rate and sample filtering tested; SpO2 real data unverified |
-| Body Battery | `wellness-service/wellness/bodyBattery/reports/daily` | Code: hourly chunks tested; real data unverified |
-| Sleep | `sleep-service/sleep/dailySleep`, `dailySleepSummariesByDate` | Code: summarisation and range windows tested; real data unverified |
-| HRV | `hrv-service/hrv/{date}`, `hrv-service/hrv/daily/{from}/{to}` | Code: range splitting tested; real data unverified |
-| Weight and body composition | `weight-service/weight/range`, `weight/all`, `goal-service/goal/user/effective/weightgoal` | Code: gram-to-kilogram conversion tested; real data unverified |
-| Fitness and zones | `fitnessage-service/fitnessage/v2`, `biometric-service/heartRateZones/v2` | Code; real data unverified |
-| Nutrition, menstrual cycle, profile | `nutrition-service/food/logs`, `periodichealth-service/menstrualcycle/*`, `userprofile-service/userprofile/settings` | Code; real data unverified |
+| Activities | `activitylist-service/activities/search/activities`, `activity-service/activity/{id}`, `.../workouts` | Code: search filters and compact totals tested. Real key: search and detail returned data |
+| Activity file | `download-service/files/activity/{id}` | Code: FIT ZIP/bare FIT decoding, sessions, laps, per-km splits, zones and sampled timeline tested with synthetic FIT. Real key: a 161,895-byte ZIP decoded to 5,420 records, 1 session, 14 laps, 14 splits and 48 zone rows |
+| Daily wellness | `usersummary-service/usersummary/daily`, `v2/dailysummaries`, `stats/steps`, `stats/stress`, `stats/hydration` | Code: range splitting and compact views tested. Real key: daily summary and a 7-day steps range returned data |
+| Heart rate and SpO2 | `wellness-service/wellness/dailyHeartRate`, `wellness/daily/spo2acclimation` | Code: daily heart rate and sample filtering tested; SpO2 not requested in the real-key check |
+| Body Battery | `wellness-service/wellness/bodyBattery/reports/daily` | Code: hourly chunks tested. Real key: 7 daily reports returned |
+| Sleep | `sleep-service/sleep/dailySleep`, `dailySleepSummariesByDate` | Code: summarisation and range windows tested. Real key: returned stages, score and sleep-need fields |
+| HRV | `hrv-service/hrv/{date}`, `hrv-service/hrv/daily/{from}/{to}` | Code: range splitting tested. Real key: day and 7-day range returned summaries |
+| Weight and body composition | `weight-service/weight/range`, `weight/all`, `goal-service/goal/user/effective/weightgoal` | Code: gram-to-kilogram conversion tested. Real key: a 30-day range returned data |
+| Fitness and zones | `fitnessage-service/fitnessage/v2`, `biometric-service/heartRateZones/v2` | Code; not requested in the real-key check |
+| Nutrition, menstrual cycle, profile | `nutrition-service/food/logs`, `periodichealth-service/menstrualcycle/*`, `userprofile-service/userprofile/settings` | Code; not requested in the real-key check |
 
-**Official but not exposed by this server:** the Swagger reference also lists `activity-service/activity/activityTypes/simple` (metadata) and `metrics-service/metrics/maxmet/daily` (max-metabolic / VO2 max-related schemas). There is no tool for either yet. The upstream README says VO2 max is not offered; the Swagger reference suggests it may be. **Unverified:** whether a Personal API key can actually read `maxmet`, and what it returns.
+**Official but not exposed by this server:** the Swagger reference also lists `activity-service/activity/activityTypes/simple` (metadata) and `metrics-service/metrics/maxmet/daily` (max-metabolic / VO2 max-related schemas). There is no tool for either. The upstream README said VO2 max was not offered; **verified with a real Personal API key on 2026-11-29: `maxmet` returned 200 with 4 entries for a 7-day range**, so the endpoint works and the README claim was wrong. A `garmin_get_vo2max`-style tool is a candidate, not implemented yet.
 
 **Not in the Personal API** (official Swagger has no endpoint, and the README lists the same gaps): Training Readiness, race predictions, devices, gear, courses, workout upload, and webhooks. The API is read-only and on demand.
 
@@ -139,18 +139,42 @@ If you add fixtures from a real account, strip GPS tracks, timestamps, activity 
 8. Record which endpoints return data and which return 404/403 on your account. Endpoint availability can differ by account, device and region.
 9. Delete the key and create a new one once to confirm the rotation procedure before you depend on it.
 
-## 9. Verification status
+## 9. Real-key check (2026-11-29)
+
+One real Personal API key was used from this development environment. Only status codes, counts and field names were recorded; no personal values were printed.
+
+| Check | Result |
+|---|---|
+| Token exchange | 200 |
+| Activity search (limit 5) | 200, 5 activities |
+| Activity detail | 200 |
+| FIT download | 200, `application/x-zip-compressed`, 161,895 bytes |
+| FIT decode | 5,420 records, 1 session, 14 laps, 14 distance splits, 48 time-in-zone rows; timeline columns include cadence, power, altitude and temperature; splits include average cadence and power |
+| Daily summary | 200 |
+| Sleep | 200, stages, score and sleep-need fields present |
+| HRV (day) | 200, `hrvSummary` and `hrvReadings` present |
+| HRV (7-day range) | 200 |
+| Weight (30-day range) | 200 |
+| Steps (7-day range) | 200, 7 days |
+| Body Battery (7-day range) | 200, 7 reports |
+| maxmet / VO2 max (7-day range) | 200, 4 entries |
+| Rate limiting | No 429 with a handful of sequential requests; limits still unknown |
+| History depth | Not tested beyond 30 days |
+
+This confirms activity history, FIT download, laps, per-km splits and the sleep, HRV, weight, steps and Body Battery endpoints for this account. It does not prove that every account or device has the same data, and the exact per-request maximum ranges remain empirical.
+
+## 10. Verification status
 
 | Claim | Source | Verified in this fork |
 |---|---|---|
-| Key creation, expiry and 24-hour tokens | Official FAQ | Documentation only; no real key |
-| Personal-use restriction | Official FAQ | Documentation only |
-| Endpoint list | Official Swagger | Documentation only |
-| Endpoint response shapes | Project code and tests | Mocked Garmin responses |
-| FIT sessions, laps, splits, zones, timeline | Project code and tests | Synthetic FIT only |
-| Range windows | Code plus upstream README | Tested with mocked Garmin; real limits unverified |
-| Rate-limit behaviour | Upstream README | Not tested against Garmin |
-| VO2 max availability | Swagger `maxmet` vs README claim | Contradiction; unverified |
+| Key creation, expiry and 24-hour tokens | Official FAQ | Real key: token exchange 200 |
+| Personal-use restriction | Official FAQ | Documentation only; not legal advice |
+| Endpoint list | Official Swagger | 28 GET endpoints listed |
+| Endpoint response shapes | Project code and tests | Real key: activity, sleep, HRV, weight, steps and Body Battery returned 200 |
+| FIT sessions, laps, splits, zones, timeline | Project code and tests | Real key: a 5,420-record activity decoded |
+| Range windows | Code plus upstream README | Real 7- and 30-day requests worked; exact maximum still unverified |
+| Rate-limit behaviour | Upstream README | No 429 observed; not tested under load |
+| VO2 max availability | Swagger `maxmet` | Real key: 200, 4 entries |
 | History depth | Not documented | Unverified |
 
-Closing the remaining verification items requires a real Personal API key and a real account. The repository intentionally does not include either.
+Remaining unknowns (exact maximum ranges, rate limits under load, history depth, and the legal reading of the terms) are recorded above rather than guessed.
