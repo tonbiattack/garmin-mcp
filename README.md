@@ -158,7 +158,7 @@ Set in `wrangler.jsonc`, under `vars`. They are not secret.
 | Name | Value | Purpose |
 |---|---|---|
 | `GARMIN_REGION` | `global` | `global` uses `personal.connectapi.garmin.com`; `cn` uses the Garmin Connect China endpoint. |
-| `TIMEZONE` | `Europe/Madrid` | IANA time zone used to resolve "today" when a tool gets no date. |
+| `TIMEZONE` | `Asia/Tokyo` | IANA time zone used to resolve "today" when a tool gets no date. Change it to your own zone. |
 
 ### Bindings
 
