@@ -1,0 +1,340 @@
+import { createExecutionContext } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { zipSync } from "fflate";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import worker from "../src";
+import { runSync } from "../src/sync/engine";
+import { type ActivityData, type SyncContext, isoWeek, renderActivityDetails } from "../src/sync/format";
+import { consumeState, createGoogleAuthUrl } from "../src/sync/google";
+import { fitActivity } from "./fit-activity";
+
+const GARMIN = "https://personal.connectapi.garmin.com";
+const BASE = "https://garmin-mcp.example.com";
+
+function contextWithAccess(ctx: ExecutionContext): ExecutionContext {
+  const access = { aud: env.ACCESS_AUD, getIdentity: async () => ({ email: "owner@example.com" }) };
+  return new Proxy(ctx, {
+    get(target, property) {
+      if (property === "access") return access;
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+type FakeFile = { name: string; parent: string; content: string };
+
+class FakeDrive {
+  folders = new Map<string, { name: string; parent: string }>();
+  files = new Map<string, FakeFile>();
+  #next = 1;
+
+  paths(): string[] {
+    return [...this.files.values()].map((file) => this.pathOf(file)).sort();
+  }
+
+  fileAt(path: string): FakeFile | undefined {
+    return [...this.files.values()].find((file) => this.pathOf(file) === path);
+  }
+
+  pathOf(file: FakeFile): string {
+    const parts: string[] = [];
+    let parent = file.parent;
+    while (parent !== "root") {
+      const folder = this.folders.get(parent);
+      if (!folder) break;
+      parts.unshift(folder.name);
+      parent = folder.parent;
+    }
+    parts.push(file.name);
+    return parts.join("/");
+  }
+
+  async handle(url: URL, init: RequestInit | undefined): Promise<Response> {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = typeof init?.body === "string" ? init.body : "";
+
+    if (url.pathname === "/drive/v3/files" && method === "GET") {
+      const q = url.searchParams.get("q") ?? "";
+      const name = unquote(q.match(/name = '((?:\\'|[^'])*)'/)?.[1] ?? "");
+      const parent = q.match(/'([^']+)' in parents/)?.[1] ?? "";
+      if (q.includes("application/vnd.google-apps.folder")) {
+        const found = [...this.folders.entries()].find(([, folder]) => folder.name === name && folder.parent === parent);
+        return Response.json({ files: found ? [{ id: found[0], name }] : [] });
+      }
+      const found = [...this.files.entries()].find(([, file]) => file.name === name && file.parent === parent);
+      return Response.json({ files: found ? [{ id: found[0], name }] : [] });
+    }
+
+    if (url.pathname === "/drive/v3/files" && method === "POST") {
+      const metadata = JSON.parse(body) as { name: string; parents: string[] };
+      const id = `folder-${this.#next++}`;
+      this.folders.set(id, { name: metadata.name, parent: metadata.parents[0]! });
+      return Response.json({ id });
+    }
+
+    if (url.pathname === "/upload/drive/v3/files" && method === "POST") {
+      const boundary = String((init?.headers as Record<string, string>)["content-type"]).split("boundary=")[1]!;
+      const parts = body.split(`--${boundary}`);
+      const metadataPart = parts[1] ?? "";
+      const metadata = JSON.parse(metadataPart.slice(metadataPart.indexOf("\r\n\r\n") + 4).trim()) as {
+        name: string;
+        parents: string[];
+      };
+      const contentPart = parts[2] ?? "";
+      const content = contentPart.slice(contentPart.indexOf("\r\n\r\n") + 4, contentPart.lastIndexOf("\r\n"));
+      const id = `file-${this.#next++}`;
+      this.files.set(id, { name: metadata.name, parent: metadata.parents[0]!, content });
+      return Response.json({ id });
+    }
+
+    if (url.pathname.startsWith("/upload/drive/v3/files/") && method === "PATCH") {
+      const id = url.pathname.split("/").at(-1)!;
+      const file = this.files.get(id);
+      if (!file) return new Response("not found", { status: 404 });
+      file.content = body;
+      return Response.json({ id });
+    }
+
+    return new Response("not mocked", { status: 500 });
+  }
+}
+
+function unquote(value: string): string {
+  return value.replace(/\\'/g, "'").replace(/\\\\/g, "\\");
+}
+
+function installFetchMock(drive: FakeDrive) {
+  const realFetch = globalThis.fetch;
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin === GARMIN) {
+      if (url.pathname.endsWith("/personal-api-key/token")) return new Response("token");
+      if (url.pathname === "/usersummary-service/usersummary/daily") {
+        return Response.json({
+          calendarDate: url.searchParams.get("calendarDate"),
+          totalSteps: 1000,
+          totalDistanceMeters: 8000,
+          activeKilocalories: 400,
+          totalKilocalories: 2000,
+          floorsAscended: 5,
+          restingHeartRate: 50,
+          minHeartRate: 40,
+          maxHeartRate: 150,
+          averageStressLevel: 30,
+          maxStressLevel: 70,
+          bodyBatteryHighestValue: 80,
+          bodyBatteryLowestValue: 20,
+          bodyBatteryAtWakeTime: 70,
+          averageSpo2: 97,
+          lowestSpo2: 94,
+          avgWakingRespirationValue: 14,
+        });
+      }
+      if (url.pathname === "/sleep-service/sleep/dailySleep") {
+        return Response.json({
+          calendarDate: url.searchParams.get("date"),
+          sleepTimeSeconds: 27000,
+          deepSleepSeconds: 5400,
+          lightSleepSeconds: 14400,
+          remSleepSeconds: 5400,
+          awakeSleepSeconds: 1800,
+          awakeCount: 2,
+          sleepScores: { overall: { value: 80, qualifierKey: "GOOD" } },
+          sleepNeed: { actual: 480 },
+          avgHeartRate: 52,
+          avgSleepStress: 20,
+          sleepStartTimestampLocal: "2026-11-28T23:30:00.0",
+          sleepEndTimestampLocal: "2026-11-29T07:00:00.0",
+        });
+      }
+      if (url.pathname.startsWith("/hrv-service/hrv/")) {
+        return Response.json({
+          hrvSummary: {
+            lastNightAvg: 55,
+            weeklyAvg: 54,
+            lastNight5MinHigh: 70,
+            baseline: { markerValue: 55 },
+            status: "BALANCED",
+            feedbackPhrase: "Within your baseline",
+          },
+        });
+      }
+      if (url.pathname === "/activitylist-service/activities/search/activities") {
+        return Response.json([
+          {
+            activityId: 123,
+            activityName: "Morning Run",
+            activityType: { typeKey: "running" },
+            startTimeLocal: "2026-11-29 07:30:00",
+            distance: 10_000,
+            duration: 3000,
+            movingDuration: 3000,
+            elevationGain: 50,
+            averageHR: 150,
+            calories: 700,
+          },
+        ]);
+      }
+      if (url.pathname === "/activity-service/activity/123") {
+        return Response.json({
+          activityId: 123,
+          activityName: "Morning Run",
+          locationName: "Tokyo",
+          positionLat: 35.6,
+          positionLong: 139.7,
+          activityTypeDTO: { typeKey: "running" },
+          summaryDTO: {
+            activityId: 123,
+            activityName: "Morning Run",
+            startTimeLocal: "2026-11-29 07:30:00",
+            distance: 10_000,
+            duration: 3000,
+            movingDuration: 3000,
+            elevationGain: 50,
+            elevationLoss: 40,
+            averageSpeed: 3.33,
+            averageHR: 150,
+            maxHR: 175,
+            averageRunCadence: 170,
+            avgPower: 250,
+            maxPower: 400,
+            calories: 700,
+            aerobicTrainingEffect: 3.2,
+            anaerobicTrainingEffect: 0.2,
+            activityTrainingLoad: 100,
+          },
+        });
+      }
+      if (url.pathname === "/download-service/files/activity/123") {
+        return new Response(zipSync({ "123_ACTIVITY.fit": fitActivity() }));
+      }
+      return new Response("not mocked", { status: 404 });
+    }
+    if (url.hostname === "oauth2.googleapis.com") {
+      return Response.json({ access_token: "google-access", expires_in: 3600, token_type: "Bearer" });
+    }
+    if (url.hostname === "www.googleapis.com") return drive.handle(url, init);
+    return realFetch(input, init);
+  });
+}
+
+function syncEnv(overrides: Record<string, unknown> = {}): Env {
+  return {
+    ...(env as unknown as Record<string, unknown>),
+    GOOGLE_CLIENT_ID: "client-id",
+    GOOGLE_CLIENT_SECRET: "client-secret",
+    SYNC_MAX_DAYS_PER_RUN: "3",
+    SYNC_MAX_ACTIVITIES_PER_RUN: "1",
+    ...overrides,
+  } as unknown as Env;
+}
+
+async function seedState(enabled = true): Promise<void> {
+  await env.SYNC_KV.put(
+    "sync:state",
+    JSON.stringify({ enabled, backfillDone: true, syncedActivityIds: [] }),
+  );
+  await env.SYNC_KV.put(
+    "google:tokens",
+    JSON.stringify({ refreshToken: "refresh", accessToken: "access", expiresAt: Date.now() + 3_600_000 }),
+  );
+}
+
+async function clearKv(): Promise<void> {
+  const keys = await env.SYNC_KV.list();
+  await Promise.all(keys.keys.map((key) => env.SYNC_KV.delete(key.name)));
+}
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await clearKv();
+});
+
+describe("sync formatting", () => {
+  it("labels ISO weeks at year boundaries", () => {
+    expect(isoWeek("2026-01-01")).toBe("2026-W01");
+    expect(isoWeek("2025-12-29")).toBe("2026-W01");
+    expect(isoWeek("2026-11-23")).toBe("2026-W48");
+    expect(isoWeek("2026-11-29")).toBe("2026-W48"); // the week that contains Sunday the 29th starts on the 23rd
+  });
+
+  it("excludes GPS and location fields by default", () => {
+    const ctx: SyncContext = { timeZone: "Asia/Tokyo", syncedAt: "2026-11-29T00:00:00Z", includeGps: false, includeTimeline: false };
+    const data: ActivityData = {
+      activity: { activityId: 1, activityName: "Run", startTimeLocal: "2026-11-29 07:00:00", positionLat: 1, locationName: "Tokyo" },
+      detail: { activityId: 1, positionLat: 1, positionLong: 2, locationName: "Tokyo", userProfileId: 9 },
+      fit: null,
+    };
+    const json = renderActivityDetails(data, ctx);
+    expect(json).not.toContain("positionLat");
+    expect(json).not.toContain("locationName");
+    expect(json).not.toContain("userProfileId");
+    expect(renderActivityDetails(data, { ...ctx, includeGps: true })).toContain("positionLat");
+  });
+});
+
+describe("Google OAuth", () => {
+  it("builds an offline drive.file consent URL and consumes the state", async () => {
+    const url = new URL(await createGoogleAuthUrl(syncEnv(), BASE));
+    expect(url.searchParams.get("access_type")).toBe("offline");
+    expect(url.searchParams.get("prompt")).toBe("consent");
+    expect(url.searchParams.get("scope")).toBe("https://www.googleapis.com/auth/drive.file");
+    expect(url.searchParams.get("redirect_uri")).toBe(`${BASE}/oauth/google/callback`);
+    const state = url.searchParams.get("state")!;
+    expect(await consumeState(syncEnv(), state)).toBe(true);
+    expect(await consumeState(syncEnv(), state)).toBe(false);
+  });
+});
+
+describe("Drive sync", () => {
+  it("writes daily and activity files idempotently without GPS", async () => {
+    await seedState();
+    const drive = new FakeDrive();
+    installFetchMock(drive);
+
+    const first = await runSync(syncEnv(), { trigger: "test" });
+    expect(first.status).toBe("ok");
+    const paths = drive.paths();
+    expect(paths).toContain("Garmin/README.md");
+    expect(paths).toContain("Garmin/latest-summary.md");
+    expect(paths.some((path) => /^Garmin\/daily\/\d{4}-\d{2}-\d{2}\.md$/.test(path))).toBe(true);
+    expect(paths).toContain("Garmin/activities/2026-11-29_123.md");
+    expect(paths).toContain("Garmin/activities/details/123.json");
+    expect(paths).toContain("Garmin/activities/splits/123.csv");
+    expect(paths.some((path) => /^Garmin\/weekly\/\d{4}-W\d{2}\.md$/.test(path))).toBe(true);
+    expect(paths.some((path) => /^Garmin\/monthly\/\d{4}-\d{2}\.md$/.test(path))).toBe(true);
+
+    const details = drive.fileAt("Garmin/activities/details/123.json")!.content;
+    expect(details).not.toContain("positionLat");
+    expect(details).not.toContain("locationName");
+    const fileCount = drive.files.size;
+
+    const second = await runSync(syncEnv(), { trigger: "test" });
+    expect(second.status).toBe("ok");
+    expect(drive.files.size).toBe(fileCount);
+    expect(drive.paths().length).toBe(new Set(drive.paths()).size);
+  });
+
+  it("does nothing while sync is disabled", async () => {
+    await seedState(false);
+    const drive = new FakeDrive();
+    const spy = installFetchMock(drive);
+    const result = await runSync(syncEnv(), { trigger: "test" });
+    expect(result).toEqual({ status: "skipped", reason: "sync is disabled" });
+    expect(drive.files.size).toBe(0);
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("sync routes", () => {
+  it("requires the Access identity", async () => {
+    const request = new Request(`${BASE}/sync`) as Request<unknown, IncomingRequestCfProperties>;
+    const response = await worker.fetch(request, env, createExecutionContext() as unknown as ExecutionContext);
+    expect(response.status).toBe(403);
+
+    const allowed = await worker.fetch(request, env, contextWithAccess(createExecutionContext()));
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toMatchObject({ enabled: false, googleConfigured: false });
+  });
+});

@@ -12,6 +12,8 @@ import { createMcpHandler } from "agents/mcp/server";
 import { env } from "cloudflare:workers";
 import { SCOPE, handleAuthorize } from "./auth/authorize";
 import { SERVER_INFO, createServer } from "./mcp/server";
+import { runSync } from "./sync/engine";
+import { handleSyncRoutes } from "./sync/routes";
 
 const MCP_ROUTE = "/mcp";
 const DAY_S = 86_400;
@@ -30,6 +32,9 @@ const defaultHandler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
     if (url.pathname === "/authorize") return handleAuthorize(request, env, ctx);
+    if (url.pathname === "/sync" || url.pathname.startsWith("/sync/") || url.pathname.startsWith("/oauth/google/")) {
+      return handleSyncRoutes(request, env, ctx);
+    }
     if (url.pathname === "/" && request.method === "GET") {
       return Response.json({
         name: SERVER_INFO.title,
@@ -76,5 +81,14 @@ function providerFor(origin: string): OAuthProvider<Env> {
 export default {
   fetch(request, env, ctx) {
     return providerFor(new URL(request.url).origin).fetch(request, env, ctx);
+  },
+
+  /** Hourly Drive sync. Does nothing unless the owner enabled it. */
+  scheduled(_controller, env, ctx) {
+    ctx.waitUntil(
+      runSync(env, { trigger: "cron" }).then((result) => {
+        if (result.status === "error") console.error(JSON.stringify({ message: "drive sync failed", reason: result.reason }));
+      }),
+    );
   },
 } satisfies ExportedHandler<Env>;

@@ -1,0 +1,159 @@
+# Garmin → Google Drive 同期（日本語）
+
+Garmin のデータを自分の Google Drive の非公開フォルダへ定期保存し、ChatGPT の Google Drive 連携や他のツールから読めるようにする任意機能です。MCP サーバーはそのまま使えます。
+
+## できること
+
+- 日次の歩数・距離・安静時心拍・ stress・Body Battery・SpO2・睡眠・HRV
+- アクティビティの概要、1km スプリット、心拍ゾーン、FIT のセッション/ラップ
+- 週次・月次の活動集計
+- 初回は過去 90 日（設定可）をバックフィルし、以降は直近を差分更新
+- Cloudflare Cron Triggers による 1 時間ごとの自動実行（PC の常時起動不要）
+- 手動実行、停止、Google 連携解除
+
+## 重要: フォルダと権限
+
+Google の `drive.file` スコープだけを使います。これは **このアプリが作成したファイルにしかアクセスできない** 最小権限です。
+
+- 初回同期で My Drive に **`Garmin` フォルダを自動作成**し、その中に保存します。
+- 既存の任意フォルダを指定することは、`drive.file` だけではできません（Google Picker か広い `drive` スコープが必要）。`GOOGLE_DRIVE_FOLDER_ID` は、このアプリが作成したフォルダを移動した場合などにのみ使えます。
+- フォルダは非公開のままです。共有設定は変更しません。
+
+## 1. Google Cloud で OAuth クライアントを作る
+
+1. [Google Cloud Console](https://console.cloud.google.com/) でプロジェクトを作成する。
+2. **API とサービス → ライブラリ** で **Google Drive API** を有効にする。
+3. **API とサービス → OAuth 同意画面** を設定する。
+   - User Type: **External**
+   - アプリ名・サポートメール・デベロッパー連絡先を入力
+   - **テストユーザー** に自分の Google アカウントを追加
+   - スコープは `.../auth/drive.file` のみ
+4. **API とサービス → 認証情報 → 認証情報を作成 → OAuth クライアント ID** を選ぶ。
+   - アプリケーションの種類: **ウェブ アプリケーション**
+   - **承認済みのリダイレクト URI** に次を追加:
+     - `https://garmin-mcp.<あなたのサブドメイン>.workers.dev/oauth/google/callback`
+     - ローカル開発用: `http://localhost:8788/oauth/google/callback`
+5. クライアント ID とクライアント シークレットを控える。
+
+### 7 日で切れる問題（Testing のままの場合）
+
+OAuth 同意画面が **Testing** のままだと、リフレッシュトークンは **7 日で失効** します（[Google の仕様](https://support.google.com/cloud/answer/15549945)）。
+
+- 継続利用するには、同意画面を **In production** に公開する。
+- `drive.file` は **非センシティブ** なスコープなので、基本的な OAuth アプリ確認だけで公開できます（[Drive API のスコープ](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)）。個人利用でも、公開後は「確認されていないアプリ」警告が出ることがあります。
+- Testing のまま使う場合は、7 日ごとに `/sync/setup` から再接続してください。
+
+## 2. Cloudflare に secrets を設定する
+
+```bash
+pnpm wrangler secret put GOOGLE_CLIENT_ID
+pnpm wrangler secret put GOOGLE_CLIENT_SECRET
+```
+
+`wrangler.jsonc` の `secrets.required` には入れていません。未設定でも MCP は動き、同期だけが「未設定」になります。
+
+任意で `GOOGLE_DRIVE_FOLDER_ID` を設定できますが、上記のとおりこのアプリが作成したフォルダに限ります。
+
+## 3. Access で同期用パスを保護する
+
+同期の管理画面と Google OAuth は、`/authorize` と同じ Cloudflare Access アプリで保護します。既存の Access アプリに次の **public hostname** を追加してください。
+
+- `garmin-mcp.<subdomain>.workers.dev/sync`（`/sync` と `/sync/*` をカバー）
+- `garmin-mcp.<subdomain>.workers.dev/oauth/google`（OAuth の start と callback をカバー）
+
+追加しない場合、Worker は `ctx.access` がないため **403** を返します（フェイルクローズ）。`/mcp` と `/token` は公開のままにしてください。
+
+## 4. デプロイして有効化する
+
+```bash
+pnpm check
+pnpm wrangler deploy
+```
+
+`SYNC_KV` が初回デプロイで自動作成されます。Cron Trigger（毎時 0 分）も一緒に登録されます。
+
+1. `https://garmin-mcp.<subdomain>.workers.dev/sync/setup` を開く（Access の OTP でログイン）。
+2. **Connect Google Drive** を押し、Google で許可する。
+3. **Enable scheduled sync** を押す。
+4. **Run sync now** で初回を開始する。バックフィルは複数回に分かれます。
+
+`/sync` で状態 JSON、`/sync/setup` で操作画面を確認できます。
+
+## 5. 出力されるファイル
+
+```
+Garmin/
+  README.md
+  latest-summary.md
+  daily/YYYY-MM-DD.md
+  activities/YYYY-MM-DD_<activity-id>.md
+  activities/details/<activity-id>.json
+  activities/splits/<activity-id>.csv
+  weekly/YYYY-Www.md
+  monthly/YYYY-MM.md
+```
+
+- 各ファイルに日時・タイムゾーン・最終同期日時を記載します。
+- ファイル名は決定的で、再実行しても同じファイルを更新します（重複しません）。
+- GPS 座標と `locationName` はデフォルトで除外します。含める場合は `SYNC_INCLUDE_GPS=true`。
+- タイムライン（record 列）はデフォルトで除外し、`SYNC_INCLUDE_TIMELINE=true` のとき 60 秒バケットで含めます。
+- 欠損値は `—` として出力します。
+
+## 6. 設定（wrangler.jsonc の vars）
+
+| 変数 | 既定値 | 意味 |
+|---|---|---|
+| `SYNC_BACKFILL_DAYS` | `90` | 初回にさかのぼる日数 |
+| `SYNC_MAX_DAYS_PER_RUN` | `7` | 1 回の実行で処理する日数 |
+| `SYNC_MAX_ACTIVITIES_PER_RUN` | `3` | 1 回で処理するアクティビティ数（FIT デコードを含む） |
+| `SYNC_SUMMARY_DAYS` | `90` | 週次・月次集計に使う活動の範囲 |
+| `SYNC_INCLUDE_GPS` | `false` | GPS を含めるか |
+| `SYNC_INCLUDE_TIMELINE` | `false` | FIT の時系列を含めるか |
+| `SYNC_DRIVE_FOLDER` | `Garmin` | 自動作成するフォルダ名 |
+
+初期値は Workers の CPU・サブリクエスト制限に合わせて控えめです。有料プランなら `SYNC_MAX_DAYS_PER_RUN` と `SYNC_MAX_ACTIVITIES_PER_RUN` を増やせます。
+
+## 7. 費用と制限
+
+- Workers Free は 1 実行あたり CPU 10ms、サブリクエスト 50 件です。FIT デコードとバックフィルはこれを超えることがあります。
+- 初回の 90 日バックフィルは、既定値で日次 7 日ずつ・活動 3 件ずつなので、**数時間〜1 日以上**かかります。途中で止まっても、次回の Cron が続きから再開します。
+- 継続運用には Workers Paid（$5/月〜）を推奨します。MCP の FIT デコードも同様です。
+- Garmin API のレート制限は非公開です。429/5xx は指数バックオフで再試行し、失敗した日・活動は次回に回します。
+- Google Drive API の割り当ても通常の個人利用では問題になりません。
+
+## 8. 停止・解除
+
+- **一時停止:** `/sync/setup` の **Disable scheduled sync**。Cron は動きますが、同期はスキップされます。
+- **Google 連携解除:** **Disconnect Google Drive**。リフレッシュトークンを Google 側で revoke し、KV のトークンを削除し、同期を停止します。
+- **完全削除:** Google Drive の `Garmin` フォルダを削除し、`pnpm wrangler secret delete GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` で secrets を消す。`SYNC_KV` を空にすると状態も消えます。
+- 停止しても、既に生成された Drive ファイルは残ります。必要なら手動で削除してください。
+
+## 9. ChatGPT から使う
+
+1. ChatGPT の **Settings → Apps / Plugins** で **Google Drive** を接続する。
+2. `Garmin/latest-summary.md` や `Garmin/daily/...` を指定して質問する。
+3. 例: 「Google Drive の Garmin フォルダから最新のランニングを見て、1km ラップと心拍を分析して」「先週の走行距離と睡眠をまとめて」。
+
+注意:
+
+- Google Drive アプリの提供状況は **プラン・地域・ワークスペース設定** に依存します。ChatGPT Plus での利用可否は、このリポジトリではまだ実機検証していません。
+- Google Drive の索引反映には遅延があります。同期直後のファイルが見えない場合は、少し待つか、ファイルへのリンクを直接貼ってください。
+- 生成ファイルは Markdown / JSON / CSV です。ChatGPT が読めない形式だった場合は、Google Docs 変換を検討してください（未実装）。
+
+## 10. トラブルシューティング
+
+| 症状 | 確認すること |
+|---|---|
+| `/sync/setup` が 403 | Access アプリに `/sync` と `/oauth/google` の public hostname を追加したか。`ACCESS_AUD` が一致しているか |
+| Google で `redirect_uri_mismatch` | OAuth クライアントのリダイレクト URI が `https://.../oauth/google/callback` と完全一致しているか |
+| `invalid_grant` / 7 日で止まる | 同意画面が Testing。In production に公開するか、再接続する |
+| フォルダが見つからない | `GOOGLE_DRIVE_FOLDER_ID` はこのアプリが作成したフォルダか。削除した場合は自動再作成される |
+| 一部の日・活動が欠ける | レート制限や CPU 制限。次回の Cron が再試行する。`lastError` を確認 |
+| 同期が始まらない | `/sync` の `enabled` が true か。Google が connected か。Cron Trigger がデプロイされているか |
+| CPU 制限で失敗する | Workers Paid にする。`SYNC_MAX_DAYS_PER_RUN` / `SYNC_MAX_ACTIVITIES_PER_RUN` を下げる |
+
+## 11. この実装の検証状況
+
+- 単体・結合テスト（Garmin と Google Drive をモック）で、日次・活動・週次・月次の出力、冪等更新、GPS 除外、Access ガード、OAuth URL、無効時のスキップを確認済み。
+- 実際の Google Cloud OAuth クライアントと Google Drive への同期は、この環境では未実施です（クライアント ID とユーザー同意が必要）。
+- ChatGPT Plus のスマホから Drive 経由で読めるかは未検証です。

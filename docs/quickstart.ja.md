@@ -87,6 +87,13 @@ pnpm wrangler login --device
 7. アプリ名（例: `garmin-mcp`）と **Session duration**（24 hours など）を設定し、**Create** を押す。
 8. 作成後、アプリの **Overview** に表示される **Application Audience (AUD) tag** を控える。これが `ACCESS_AUD` になる。
 
+Google Drive 同期も使う場合は、同じ Access アプリに次の public hostname を追加します（追加しないと同期画面は 403 になります）。
+
+- `garmin-mcp.<サブドメイン>.workers.dev/sync`
+- `garmin-mcp.<サブドメイン>.workers.dev/oauth/google`
+
+同期の設定は [Google Drive 同期](google-drive-sync.ja.md) を参照してください。
+
 うまくいかない場合:
 
 - `workers.dev` のホスト名を Domain に入れられない環境では、独自ドメインを Workers の **Custom Domain** に割り当て、そのホスト名の `/authorize` を Access で保護する方法が確実です。
