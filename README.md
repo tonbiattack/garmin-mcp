@@ -175,8 +175,8 @@ Set in `wrangler.jsonc`, under `vars`. They are not secret.
 | `GARMIN_REGION` | `global` | `global` uses `personal.connectapi.garmin.com`; `cn` uses the Garmin Connect China endpoint. |
 | `TIMEZONE` | `Asia/Tokyo` | IANA time zone used to resolve "today" when a tool gets no date. Change it to your own zone. |
 | `SYNC_BACKFILL_DAYS` | `90` | Days of history the first Drive sync walks back through. |
-| `SYNC_MAX_DAYS_PER_RUN` | `7` | Daily files per invocation, to stay inside Workers CPU and subrequest limits. |
-| `SYNC_MAX_ACTIVITIES_PER_RUN` | `3` | Activities (and FIT decodes) per invocation. |
+| `SYNC_MAX_DAYS_PER_RUN` | `3` | Daily files per invocation, to stay inside Workers CPU and subrequest limits. |
+| `SYNC_MAX_ACTIVITIES_PER_RUN` | `1` | Activities (and FIT decodes) per invocation. |
 | `SYNC_SUMMARY_DAYS` | `90` | Activity window for the weekly and monthly summaries. |
 | `SYNC_INCLUDE_GPS` | `false` | Keep GPS coordinates and location names in the Drive output. |
 | `SYNC_INCLUDE_TIMELINE` | `false` | Include the FIT record timeline (sampled every 60 s) in the details JSON. |
@@ -344,7 +344,7 @@ The Worker can copy Garmin data into a private Google Drive folder on an hourly 
 
 Setup (Google Cloud project, OAuth client, secrets, Access hostnames, enabling and revoking) is documented in [`docs/google-drive-sync.ja.md`](docs/google-drive-sync.ja.md). Once deployed, open `/sync/setup`, connect Google Drive, enable sync and run the first sync.
 
-The sync is designed for Workers Paid during the initial backfill: Workers Free has a 10 ms CPU limit and 50 subrequests per invocation, and FIT decoding can exceed both. The defaults (7 days and 3 activities per run) keep each invocation small.
+The sync is designed for Workers Paid during the initial backfill: Workers Free has a 10 ms CPU limit and 50 subrequests per invocation, and FIT decoding can exceed both. A real Free-plan run with 7 days / 3 activities failed with `Too many subrequests by single Worker invocation`, so the shipped defaults are 3 days / 1 activity per run. Raise them after moving to Workers Paid.
 
 ## Operations
 
