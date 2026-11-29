@@ -155,6 +155,12 @@ Garmin/
 
 ## 11. この実装の検証状況
 
-- 単体・結合テスト（Garmin と Google Drive をモック）で、日次・活動・週次・月次の出力、冪等更新、GPS 除外、Access ガード、OAuth URL、無効時のスキップを確認済み。
-- 実際の Google Cloud OAuth クライアントと Google Drive への同期は、この環境では未実施です（クライアント ID とユーザー同意が必要）。
-- ChatGPT Plus のスマホから Drive 経由で読めるかは未検証です。
+- 単体・結合テスト（Garmin と Google Drive をモック）で、日次・活動・週次・月次の出力、冪等更新、GPS 除外、Access ガード、OAuth URL、無効時のスキップ、今日から遡るバックフィルを確認済み。
+- 2026-11-29 に実環境で確認:
+  - Google Cloud プロジェクト、Google Drive API、External / Testing の同意画面、テストユーザー、Web OAuth クライアントを作成。
+  - Worker に Google secrets を登録し、Access アプリに `/sync` と `/oauth/google` を追加。
+  - `/sync/setup` から Google Drive を接続し、同期を有効化。実 Garmin データを `Garmin` フォルダへ書き込み、`daily/`、`activities/`、`weekly/`、`monthly/`、`latest-summary.md`、`README.md` を確認。
+  - 無料枠で「7 日 / 3 活動」は 50 サブリクエスト上限で失敗し、「3 日 / 1 活動」で成功。
+  - ChatGPT Plus（web）の Google Drive 連携から `latest-summary.md` を読み、ランニング・睡眠・HRV・週間距離の分析ができた。この検証で週次集計のバグが見つかり、修正済み。
+- ChatGPT のスマホアプリからの読み取りは未検証です（同じアカウントの Google Drive 連携を使う想定）。
+- 同意画面は **Testing** のままです。リフレッシュトークンは 7 日で失効するため、継続利用には 7 日ごとの再接続、または本番公開が必要です。本番公開にはホームページ URL とプライバシーポリシー URL の設定が必要で、この環境では未設定です。
