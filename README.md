@@ -116,6 +116,7 @@ src/
 test/                   Vitest suite running inside workerd (Garmin mocked)
 evals/                  Synthetic prompts and a runner to test with real Claude
 docs/quickstart.ja.md   Japanese step-by-step self-hosting guide
+docs/garmin-personal-api.md  Garmin API onboarding, restrictions and data availability
 .github/workflows/      CI: typecheck and tests on every push and PR
 wrangler.jsonc          Worker configuration: bindings, variables, required secrets
 worker-configuration.d.ts  Types generated with `pnpm cf-typegen`
@@ -131,6 +132,23 @@ They live in `.env` locally and as Worker secrets in production. They never go t
 |---|---|---|
 | `GARMIN_API_KEY` | The Personal API key of your Garmin Connect account. The server exchanges it for 24-hour tokens. | In [Garmin Connect → Personal API](https://connect.garmin.com/app/settings/personalApiToken), signed in on the web: *Create Key*, accept the terms and pick an expiry (30, 90, 180 days or 1 year). It is shown **only once**. Only one key can be active: creating another requires deleting the current one. |
 | `ACCESS_AUD` | Audience (AUD) tag of the Cloudflare Access application that protects `/authorize`. The Worker only serves the consent page to requests Access authenticated for this application, so nothing else can approve clients. It is not secret, but it is specific to your account. | Zero Trust → Access → Applications → your application → *Overview* (see [Cloudflare Access](#cloudflare-access)). Locally, keep `local-dev`. |
+
+### Garmin API access
+
+The Personal API is intended for your own account, not for a shared service. Garmin's [FAQ](https://developer.garmin.com/gc-developer-program/personal/personal-faq/) says it is "not intended for commercial applications serving multiple end users". Each person deploys this server with their own key.
+
+The full guide — onboarding, confirmed restrictions, endpoint coverage and the verification status of every claim — is in [docs/garmin-personal-api.md](docs/garmin-personal-api.md).
+
+| Data | Status |
+|---|---|
+| Activities, activity details and structured workouts | Tools and tests; real-account completeness unverified |
+| Activity FIT file: sessions, laps, per-km splits, zones, timeline | Decoder tested with synthetic FIT; real files unverified |
+| Sleep stages and score, HRV, daily summary, steps, stress, Body Battery, SpO2, hydration | Tools and tests (Garmin mocked); real data unverified |
+| Weight and body composition, fitness age, HR zones, nutrition, menstrual cycle, profile | Tools and tests; real data unverified |
+| Training Readiness, race predictions, devices, gear, courses, workout upload, webhooks | Not in the Personal API |
+| VO2 max (`maxmet`) | Listed in Swagger; no tool here and real-key availability unverified |
+
+The Swagger reference lists 28 GET endpoints (this server has a tool for 26). Endpoint availability can differ by account, device and region: test with your own key before relying on a metric.
 
 ### Variables
 
@@ -317,7 +335,7 @@ The client opens `/authorize` in your browser: sign in with the code Access emai
 
 ## Limits
 
-- **What the Personal API doesn't offer:** Training Readiness, VO2 max, race predictions, devices, gear, courses, or uploading workouts. It is read-only and on demand, with no webhooks.
+- **What the Personal API doesn't offer:** Training Readiness, race predictions, devices, gear, courses, or uploading workouts. It is read-only and on demand, with no webhooks. The Swagger reference does list a `maxmet` endpoint (VO2 max-related) that this server does not expose; whether a Personal API key can read it is unverified (see [the API guide](docs/garmin-personal-api.md)).
 - **Rate limits:** Garmin publishes none. The server makes the requests for a range one after another, and `groupBy` scans at most 1,000 activities (10 requests).
 - **CPU:** decoding a long FIT file takes more than the 10 ms of CPU per request of the Workers Free plan. The heaviest FIT file tested in production used 157 ms and worked.
 - **Cost:** a single user's KV and Workers usage fits comfortably in Cloudflare's free tier.
