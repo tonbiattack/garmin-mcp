@@ -329,6 +329,8 @@ describe("sync formatting", () => {
     expect(markdown).not.toContain("Zone 48");
     expect(markdown).toContain("168 steps/min");
     expect(markdown).toContain("Lap totals vs session");
+    expect(markdown).toContain("Sum of splits");
+    expect(markdown).toContain("record-based");
     expect(markdown).toContain("10 m");
     expect(markdown).toContain("11 m");
 
