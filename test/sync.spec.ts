@@ -467,7 +467,9 @@ describe("Drive sync", () => {
     expect(result.status).toBe("ok");
     expect(drive.paths()).toContain(`Garmin/daily/${today}.md`);
     expect(drive.paths()).toContain("Garmin/latest-summary.md");
-    expect(drive.fileAt("Garmin/latest-summary.md")!.content).toContain("HRV last night");
+    const latest = drive.fileAt("Garmin/latest-summary.md")!.content;
+    expect(latest).toContain("HRV last night");
+    expect(latest).not.toContain(dateMinus(10));
   });
 
   it("does nothing while sync is disabled", async () => {
