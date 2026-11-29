@@ -115,6 +115,7 @@ src/
     tools/              Tools by area: daily, sleep, activities, body, profile
 test/                   Vitest suite running inside workerd (Garmin mocked)
 evals/                  Synthetic prompts and a runner to test with real Claude
+docs/quickstart.ja.md   Japanese step-by-step self-hosting guide
 .github/workflows/      CI: typecheck and tests on every push and PR
 wrangler.jsonc          Worker configuration: bindings, variables, required secrets
 worker-configuration.d.ts  Types generated with `pnpm cf-typegen`
@@ -229,6 +230,8 @@ Scripts:
   ```
 
 ## Deployment
+
+For a Japanese step-by-step guide covering costs, secret storage, rotation and client compatibility, see [`docs/quickstart.ja.md`](docs/quickstart.ja.md).
 
 ### What gets deployed
 
