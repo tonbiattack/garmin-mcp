@@ -27,8 +27,8 @@
     // invocation (Workers CPU limits), and the window for weekly/monthly
     // summaries. GPS and the record timeline stay out unless opted in.
     "SYNC_BACKFILL_DAYS": "90",
-    "SYNC_MAX_DAYS_PER_RUN": "31",
-    "SYNC_MAX_ACTIVITIES_PER_RUN": "5",
+    "SYNC_MAX_DAYS_PER_RUN": "7",
+    "SYNC_MAX_ACTIVITIES_PER_RUN": "3",
     "SYNC_SUMMARY_DAYS": "90",
     "SYNC_INCLUDE_GPS": "false",
     "SYNC_INCLUDE_TIMELINE": "false",
