@@ -129,6 +129,15 @@ Garmin/
 - **完全削除:** Google Drive の `Garmin` フォルダを削除し、`pnpm wrangler secret delete GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` で secrets を消す。`SYNC_KV` を空にすると状態も消えます。
 - 停止しても、既に生成された Drive ファイルは残ります。必要なら手動で削除してください。
 
+## 8.1 心拍ゾーンの扱い
+
+活動 Markdown の心拍ゾーンは、その活動の FIT ファイルに記録された設定（基準・境界値）で分類しています。Garmin の設定は変わることがあるため、`Current Garmin settings:` 行に現在の設定と一致・不一致を併記します。設定を書き換えることはありません。
+
+- FIT のゾーン番号は index 0 が「ゾーン1未満」、index 1〜5 がゾーン1〜5
+- 取得できない項目は「不明」と表示し、推測値で埋めません
+
+詳細と切り分け手順は [心拍ゾーンの基準と境界値](heart-rate-zones.ja.md) を参照してください。
+
 ## 9. ChatGPT から使う
 
 1. ChatGPT の **Settings → Apps / Plugins** で **Google Drive** を接続する。

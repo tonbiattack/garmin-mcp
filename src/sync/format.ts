@@ -4,6 +4,8 @@
  * are excluded unless the owner opts in.
  */
 import type { DecodedFitFile, DistanceSplit } from "../garmin/fit";
+import { type CurrentHrZones, findHrZoneSetting, hrZoneBoundariesDiffer } from "./hr-settings";
+import { describeHrZoneConfig, hrZoneRange, readHrZones } from "./zones";
 
 type Row = Record<string, unknown>;
 
@@ -12,6 +14,12 @@ export interface SyncContext {
   syncedAt: string;
   includeGps: boolean;
   includeTimeline: boolean;
+  /**
+   * Current zone settings from the API, when the run managed to read them.
+   * The FIT file holds the settings in effect when the activity was recorded,
+   * so this is only used to say whether they still match.
+   */
+  currentHrZones?: CurrentHrZones | null;
 }
 
 export interface DailyData {
@@ -199,13 +207,24 @@ export function renderActivity(data: ActivityData, ctx: SyncContext): string {
       )
     : "";
 
-  const zones = sessionHrZones(fit);
-  const zoneTable = zones.length
-    ? mdTable(
-        ["Zone", "Range", "Time"],
-        zones.map((zone) => [String(zone.zone), zone.range, duration(zone.seconds)]),
-      )
-    : "_No heart-rate zone data._";
+  const hrZones = readHrZones(fit?.timeInZone);
+  const zoneRows = hrZones
+    ? [
+        ...(hrZones.belowFirstZoneSeconds
+          ? [["below 1", `<${hrZones.zones[0]?.minBpm ?? "?"} bpm`, zoneSeconds(hrZones.belowFirstZoneSeconds)]]
+          : []),
+        ...hrZones.zones.map((zone) => [String(zone.zone), hrZoneRange(zone), zoneSeconds(zone.seconds)]),
+      ]
+    : [];
+  const zoneTable = zoneRows.length
+    ? mdTable(["Zone", "Range", "Time"], zoneRows)
+    : hrZones?.boundariesMissing
+      ? "_The file records zone times but no zone boundaries, so the rows cannot be labelled. Raw values are in the details JSON._"
+      : "_No heart-rate zone data in the file._";
+  const zoneConfig = hrZones
+    ? `Basis: ${describeHrZoneConfig(hrZones)}. Zones follow the watch or user settings in effect when the activity was recorded, so time in a zone is what Garmin classified then, not a measurement of effort.`
+    : "";
+  const zoneComparison = describeZoneComparison(hrZones, ctx.currentHrZones, sport);
 
   const laps = (fit?.laps ?? []) as Row[];
   const sum = (key: string) => laps.reduce((total, lap) => total + (typeof lap[key] === "number" ? (lap[key] as number) : 0), 0);
@@ -256,6 +275,8 @@ Splits are computed at exact kilometre boundaries from the raw records. Their ti
 
 ${zoneTable}
 
+${zoneConfig}
+${zoneComparison ? `\n${zoneComparison}\n` : ""}
 ## Laps
 
 ${lapTable}
@@ -269,7 +290,7 @@ Timer time excludes pauses; elapsed time includes them. Lap ascent is Garmin's r
 ## Data definitions
 
 - **Cadence:** the Garmin API summary uses steps/min for running. FIT lap and split cadence is **per leg**, so the tables above double it for running; the details JSON and CSV keep the raw FIT value.
-- **HR zones:** taken from the FIT session \`time_in_zone\` message; only zones with time are listed, using the session's own zone boundaries.
+- **HR zones:** taken from the FIT session \`time_in_zone\` message. Zone 1 starts at the first boundary and each row ends one bpm below the next boundary, matching Garmin Connect. Time below zone 1 is listed as \`below 1\` because Garmin does not show it. The zone basis and maximum heart rate are the values recorded in the file, not the account's current settings; the Garmin Personal API does not expose zone settings.
 - **Timer vs elapsed:** timer time (moving time) excludes pauses; elapsed time includes them.
 - **Splits vs laps:** the per-kilometre table is record-based at exact km boundaries and uses elapsed record time; the lap table uses Garmin's lap timer and excludes auto-pause time. Use laps for session-level consistency, splits for distance-aligned pace/HR.
 - **Ascent:** session and lap ascent are Garmin's own values; per-lap values are rounded, and split ascent is the unsmoothed record sum.
@@ -325,7 +346,8 @@ export function renderActivityDetails(data: ActivityData, ctx: SyncContext): str
       : null,
     derived: fit
       ? {
-          hrZones: sessionHrZones(fit),
+          hrZones: readHrZones(fit.timeInZone),
+          hrZoneSettings: ctx.currentHrZones ?? null,
           lapTotals: {
             laps: laps.length,
             timerTimeSum: sum("totalTimerTime"),
@@ -543,34 +565,29 @@ function mdTable(headers: string[], rows: (string | number)[][]): string {
   return [`| ${headers.map(escapeCell).join(" | ")} |`, `|${headers.map(() => "---").join("|")}|`, ...rows.map((row) => `| ${row.map(escapeCell).join(" | ")} |`)].join("\n");
 }
 
-interface HrZoneRow {
-  zone: number;
-  seconds: number;
-  range: string;
-}
-
-/** FIT time_in_zone stores one array per session, lap or split; use the session one. */
-function sessionHrZones(fit: DecodedFitFile | null | undefined): HrZoneRow[] {
-  const messages = (fit?.timeInZone ?? []) as Row[];
-  const message =
-    messages.find((item) => item.referenceMesg === "session" && Number(item.referenceIndex ?? 0) === 0) ??
-    messages.find((item) => item.referenceMesg === "session");
-  const times = message?.timeInHrZone;
-  if (!Array.isArray(times)) return [];
-  const bounds = Array.isArray(message?.hrZoneHighBoundary) ? (message?.hrZoneHighBoundary as unknown[]) : [];
-  return times
-    .map((value, index) => {
-      const seconds = Number(value);
-      const high = Number(bounds[index]);
-      const previous = index > 0 ? Number(bounds[index - 1]) : undefined;
-      const range = Number.isFinite(high)
-        ? `${previous !== undefined ? `${previous + 1}–` : "≤"}${high} bpm`
-        : previous !== undefined
-          ? `>${previous} bpm`
-          : "—";
-      return { zone: index + 1, seconds, range };
-    })
-    .filter((zone) => zone.seconds > 0);
+/** Compare the recorded zones with the account's current settings, when both exist. */
+function describeZoneComparison(
+  recorded: ReturnType<typeof readHrZones>,
+  current: CurrentHrZones | null | undefined,
+  sport: string,
+): string {
+  if (!recorded || !recorded.zones.length) return "";
+  if (!current) {
+    return "Current Garmin settings: unavailable. The Personal API did not return heart-rate zones, so whether these boundaries are still in effect is unknown.";
+  }
+  const setting = findHrZoneSetting(current, sport);
+  if (!setting) {
+    return "Current Garmin settings: none returned for this sport. Whether these boundaries are still in effect is unknown.";
+  }
+  const differs = hrZoneBoundariesDiffer(recorded.floors, setting);
+  const currentLine = `Current Garmin settings (${setting.sport}): ${setting.floors.join(" / ")} bpm floors${setting.maxHeartRate !== undefined ? `, maximum ${setting.maxHeartRate} bpm` : ""}.`;
+  const coverage = current.sportSpecific
+    ? "This account has sport-specific zones, so other sports can use different boundaries."
+    : "This account has one zone profile (DEFAULT), so Garmin applies these boundaries to every sport.";
+  if (differs === null) return `${currentLine} The file has no boundaries to compare. ${coverage}`;
+  return differs
+    ? `${currentLine} **These differ from the file's boundaries**, so the settings changed after this activity was recorded. Garmin Connect re-classifies nothing, and this export keeps the recorded values. ${coverage}`
+    : `${currentLine} These match the file. ${coverage}`;
 }
 
 function activityType(activity: Row): string {
@@ -620,6 +637,17 @@ const duration = (value: unknown): string => {
   const seconds = Number(value);
   if (!Number.isFinite(seconds) || seconds <= 0) return dash();
   const total = Math.round(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`
+    : `${minutes}:${String(rest).padStart(2, "0")}`;
+};
+/** Like `duration`, but a zone with no time shows 0:00 as Garmin Connect does. */
+const zoneSeconds = (value: number): string => {
+  if (!Number.isFinite(value)) return dash();
+  const total = Math.max(0, Math.round(value));
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);
   const rest = total % 60;

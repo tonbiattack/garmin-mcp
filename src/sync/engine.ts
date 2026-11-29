@@ -24,6 +24,7 @@ import {
   type SyncContext,
 } from "./format";
 import { googleConfigured, loadTokens } from "./google";
+import { readCurrentHrZones } from "./hr-settings";
 import { acquireLock, loadState, releaseLock, saveState, type SyncState } from "./state";
 
 type Row = Record<string, unknown>;
@@ -74,6 +75,8 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
     });
     const drive = new DriveClient(env);
     const todayDate = today(ctx.timeZone);
+    // One extra request per run; a failure here must not fail the sync.
+    ctx.currentHrZones = await readCurrentHrZones(garmin);
     const backfillDays = integer(env.SYNC_BACKFILL_DAYS, 90);
     const maxDays = integer(env.SYNC_MAX_DAYS_PER_RUN, 3);
     const maxActivities = integer(env.SYNC_MAX_ACTIVITIES_PER_RUN, 1);
