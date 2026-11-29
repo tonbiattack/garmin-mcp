@@ -139,6 +139,17 @@ export function renderActivity(data: ActivityData, ctx: SyncContext): string {
   const fit = data.fit;
   const session = (fit?.sessions?.[0] as Row | undefined) ?? {};
   const splits = fit?.distanceSplits ?? [];
+  const sport = String(session.sport ?? summary.sport ?? type).toLowerCase();
+  const running = /running/.test(sport) || /running/.test(type);
+  const cadenceUnit = running ? "steps/min" : "rpm";
+  const cadenceValue = running
+    ? (summary.averageRunCadence ?? (typeof session.avgRunningCadence === "number" ? session.avgRunningCadence * 2 : session.avgCadence))
+    : (summary.averageBikeCadence ?? session.avgCadence);
+  const displayedCadence = (value: unknown): string => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric) || numeric <= 0) return dash();
+    return `${Math.round(running ? numeric * 2 : numeric)} ${cadenceUnit}`;
+  };
 
   const overview = mdTable(
     ["Field", "Value"],
@@ -151,7 +162,7 @@ export function renderActivity(data: ActivityData, ctx: SyncContext): string {
       ["Moving time", duration(summary.movingDuration ?? session.totalTimerTime)],
       ["Average pace", pace(summary.averageSpeed)],
       ["Average / max heart rate", `${bpm(summary.averageHR)} / ${bpm(summary.maxHR)}`],
-      ["Average cadence", number(summary.averageRunCadence ?? summary.averageBikeCadence, "rpm")],
+      ["Average cadence", number(cadenceValue, cadenceUnit)],
       ["Average / max power", `${number(summary.avgPower, "W")} / ${number(summary.maxPower, "W")}`],
       ["Ascent / descent", `${number(summary.elevationGain, "m")} / ${number(summary.elevationLoss, "m")}`],
       ["Calories", kcal(summary.calories)],
@@ -170,22 +181,48 @@ export function renderActivity(data: ActivityData, ctx: SyncContext): string {
           duration(split.seconds),
           split.pacePerKm,
           split.avgHeartRate ? `${split.avgHeartRate} bpm` : dash(),
-          split.avgCadence ? `${split.avgCadence} rpm` : dash(),
+          displayedCadence(split.avgCadence),
           split.avgPower ? `${split.avgPower} W` : dash(),
           split.ascentMeters ? `${split.ascentMeters} m` : dash(),
         ]),
       )
     : "_No per-kilometre splits (the activity has no distance records)._";
 
-  const zones = fit?.timeInZone?.length
+  const zones = sessionHrZones(fit);
+  const zoneTable = zones.length
     ? mdTable(
-        ["Zone", "Time"],
-        (fit.timeInZone as Row[]).map((zone, index) => [
-          text(zone.zone ?? zone.zoneIndex ?? index),
-          duration(zone.timeInZone ?? zone.seconds ?? zone.time),
-        ]),
+        ["Zone", "Range", "Time"],
+        zones.map((zone) => [String(zone.zone), zone.range, duration(zone.seconds)]),
       )
     : "_No heart-rate zone data._";
+
+  const laps = (fit?.laps ?? []) as Row[];
+  const sum = (key: string) => laps.reduce((total, lap) => total + (typeof lap[key] === "number" ? (lap[key] as number) : 0), 0);
+  const lapTable = laps.length
+    ? mdTable(
+        ["Lap", "Timer", "Elapsed", "Distance", "Avg HR", "Ascent", "Cadence"],
+        laps.map((lap, index) => [
+          String(index + 1),
+          duration(lap.totalTimerTime),
+          duration(lap.totalElapsedTime),
+          km(lap.totalDistance),
+          bpm(lap.avgHeartRate),
+          number(lap.totalAscent, "m"),
+          displayedCadence(lap.avgRunningCadence ?? lap.avgCadence),
+        ]),
+      )
+    : "_No lap data._";
+  const lapTotals = laps.length
+    ? mdTable(
+        ["Measure", "Sum of laps", "Session"],
+        [
+          ["Timer time", duration(sum("totalTimerTime")), duration(session.totalTimerTime)],
+          ["Elapsed time", duration(sum("totalElapsedTime")), duration(session.totalElapsedTime)],
+          ["Distance", km(sum("totalDistance")), km(session.totalDistance)],
+          ["Ascent", number(sum("totalAscent"), "m"), number(session.totalAscent, "m")],
+        ],
+      )
+    : "_No lap totals._";
 
   return `${frontMatter(date, ctx)}
 # ${date} — ${name}
@@ -202,7 +239,24 @@ ${splitTable}
 
 ## Heart-rate zones
 
-${zones}
+${zoneTable}
+
+## Laps
+
+${lapTable}
+
+### Lap totals vs session
+
+${lapTotals}
+
+Timer time excludes pauses; elapsed time includes them. Lap ascent is Garmin's rounded per-lap value, so the sum can differ from the session total by rounding.
+
+## Data definitions
+
+- **Cadence:** the Garmin API summary uses steps/min for running. FIT lap and split cadence is **per leg**, so the tables above double it for running; the details JSON and CSV keep the raw FIT value.
+- **HR zones:** taken from the FIT session \`time_in_zone\` message; only zones with time are listed, using the session's own zone boundaries.
+- **Timer vs elapsed:** timer time (moving time) excludes pauses; elapsed time includes them.
+- **Ascent:** session and lap ascent are Garmin's own values; per-lap values are rounded.
 
 ## Files
 
@@ -217,6 +271,9 @@ export function renderActivityDetails(data: ActivityData, ctx: SyncContext): str
   const summary = (activity.summaryDTO as Row | undefined) ?? activity;
   const id = text(summary.activityId ?? activity.activityId);
   const fit = data.fit;
+  const session = (fit?.sessions?.[0] as Row | undefined) ?? {};
+  const laps = (fit?.laps ?? []) as Row[];
+  const sum = (key: string) => laps.reduce((total, lap) => total + (typeof lap[key] === "number" ? (lap[key] as number) : 0), 0);
   const records = fit?.records
     ? {
         columns: ctx.includeGps ? fit.records.columns : fit.records.columns.filter((column) => column !== "lat" && column !== "lon"),
@@ -231,6 +288,13 @@ export function renderActivityDetails(data: ActivityData, ctx: SyncContext): str
     timeZone: ctx.timeZone,
     source: "Garmin Connect Personal API",
     privacy: { gps: ctx.includeGps ? "included" : "excluded", timeline: ctx.includeTimeline ? "sampled" : "excluded" },
+    units: {
+      distance: "m",
+      duration: "s",
+      speed: "m/s",
+      ascent: "m",
+      cadence: "FIT values are per leg; double them for running steps/min. The activity Markdown already doubles them for running.",
+    },
     activityId: id,
     activity: sanitize(activity, ctx.includeGps),
     fit: fit
@@ -243,12 +307,30 @@ export function renderActivityDetails(data: ActivityData, ctx: SyncContext): str
           ...(records && { records }),
         }
       : null,
+    derived: fit
+      ? {
+          hrZones: sessionHrZones(fit),
+          lapTotals: {
+            laps: laps.length,
+            timerTimeSum: sum("totalTimerTime"),
+            elapsedTimeSum: sum("totalElapsedTime"),
+            distanceSum: sum("totalDistance"),
+            ascentSum: sum("totalAscent"),
+            session: {
+              timerTime: session.totalTimerTime,
+              elapsedTime: session.totalElapsedTime,
+              distance: session.totalDistance,
+              ascent: session.totalAscent,
+            },
+          },
+        }
+      : null,
   };
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
 export function renderSplitsCsv(fit: DecodedFitFile | null): string {
-  const header = "split,distance_m,seconds,pace_per_km,avg_hr,avg_cadence,avg_power,ascent_m";
+  const header = "split,distance_m,seconds,pace_per_km,avg_hr,avg_cadence_per_leg,avg_power,ascent_m";
   const rows = (fit?.distanceSplits ?? []).map((split: DistanceSplit) =>
     [
       split.split,
@@ -291,11 +373,34 @@ export function renderLatestSummary(days: DailyData[], activities: Row[], ctx: S
       bpm(summary.averageHR),
     ];
   });
+  const latest = days.at(-1);
+  const hrv = (latest?.hrv?.hrvSummary as Row | undefined) ?? {};
+  const weekStart = latest ? isoWeekStart(latest.date) : undefined;
+  const weekActivities = weekStart
+    ? activities.filter(
+        (activity) =>
+          isoWeekStart(activityDate(activity)) === weekStart && /running/i.test(`${activityType(activity)}`),
+      )
+    : [];
+  const weekDistance = weekActivities.reduce((total, activity) => total + (typeof activity.distance === "number" ? activity.distance : 0), 0);
+  const weekSeconds = weekActivities.reduce((total, activity) => total + (typeof activity.duration === "number" ? activity.duration : 0), 0);
 
   return `${frontMatter(days.at(-1)?.date ?? "latest", ctx)}
 # Latest summary
 
 ${ctx.includeGps ? "" : "> GPS coordinates and location names are excluded from this export.\n\n"}
+## Recovery
+
+${mdTable(
+  ["Metric", "Value"],
+  [
+    ["HRV last night", number(hrv.lastNightAvg, "ms")],
+    ["HRV 7-day average", number(hrv.weeklyAvg, "ms")],
+    ["HRV status", text(hrv.status)],
+    ["This week's running", weekActivities.length ? `${weekActivities.length} sessions · ${km(weekDistance)} · ${duration(weekSeconds)}` : "_No running this week._"],
+  ],
+)}
+
 ## Recent days
 
 ${days.length ? mdTable(["Date", "Steps", "Distance", "Resting HR", "Stress", "Body Battery", "Sleep", "Sleep score"], dayRows) : "_No daily data in this run._"}
@@ -420,6 +525,36 @@ timeline: ${ctx.includeTimeline ? "sampled" : "excluded"}
 function mdTable(headers: string[], rows: (string | number)[][]): string {
   const escapeCell = (value: string | number) => String(value).replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
   return [`| ${headers.map(escapeCell).join(" | ")} |`, `|${headers.map(() => "---").join("|")}|`, ...rows.map((row) => `| ${row.map(escapeCell).join(" | ")} |`)].join("\n");
+}
+
+interface HrZoneRow {
+  zone: number;
+  seconds: number;
+  range: string;
+}
+
+/** FIT time_in_zone stores one array per session, lap or split; use the session one. */
+function sessionHrZones(fit: DecodedFitFile | null | undefined): HrZoneRow[] {
+  const messages = (fit?.timeInZone ?? []) as Row[];
+  const message =
+    messages.find((item) => item.referenceMesg === "session" && Number(item.referenceIndex ?? 0) === 0) ??
+    messages.find((item) => item.referenceMesg === "session");
+  const times = message?.timeInHrZone;
+  if (!Array.isArray(times)) return [];
+  const bounds = Array.isArray(message?.hrZoneHighBoundary) ? (message?.hrZoneHighBoundary as unknown[]) : [];
+  return times
+    .map((value, index) => {
+      const seconds = Number(value);
+      const high = Number(bounds[index]);
+      const previous = index > 0 ? Number(bounds[index - 1]) : undefined;
+      const range = Number.isFinite(high)
+        ? `${previous !== undefined ? `${previous + 1}–` : "≤"}${high} bpm`
+        : previous !== undefined
+          ? `>${previous} bpm`
+          : "—";
+      return { zone: index + 1, seconds, range };
+    })
+    .filter((zone) => zone.seconds > 0);
 }
 
 function activityType(activity: Row): string {
