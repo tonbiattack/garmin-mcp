@@ -1,0 +1,298 @@
+/**
+ * The Drive sync engine. It reuses the Garmin client and FIT decoder, writes
+ * idempotent files through the Drive client, and keeps a cursor so a 90-day
+ * backfill is spread over several scheduled runs.
+ */
+import { GarminClient } from "../garmin/client";
+import { addDays, today } from "../garmin/dates";
+import { decodeFit, unzipActivity } from "../garmin/fit";
+import { activityTotals } from "../mcp/summaries";
+import { DriveClient } from "./drive";
+import {
+  activityDate,
+  isoWeek,
+  isoWeekStart,
+  renderActivity,
+  renderActivityDetails,
+  renderDaily,
+  renderLatestSummary,
+  renderPeriod,
+  renderReadme,
+  renderSplitsCsv,
+  type ActivityData,
+  type DailyData,
+  type SyncContext,
+} from "./format";
+import { googleConfigured, loadTokens } from "./google";
+import { acquireLock, loadState, releaseLock, saveState, type SyncState } from "./state";
+
+type Row = Record<string, unknown>;
+
+export interface SyncResult {
+  status: "ok" | "skipped" | "error";
+  reason?: string;
+  days?: number;
+  activities?: number;
+  files?: number;
+  errors?: string[];
+}
+
+export interface RunOptions {
+  trigger: "cron" | "manual" | "test";
+}
+
+const MAX_ACTIVITY_IDS = 1_000;
+
+export async function runSync(env: Env, options: RunOptions): Promise<SyncResult> {
+  const state = await loadState(env);
+  if (!state.enabled) return { status: "skipped", reason: "sync is disabled" };
+  if (!googleConfigured(env) || !(await loadTokens(env))) {
+    return { status: "error", reason: "Google Drive is not configured or connected. Open /sync/setup." };
+  }
+  if (!(await acquireLock(env))) return { status: "skipped", reason: "another sync is running" };
+
+  const ctx: SyncContext = {
+    timeZone: env.TIMEZONE || "UTC",
+    syncedAt: new Date().toISOString(),
+    includeGps: String(env.SYNC_INCLUDE_GPS) === "true",
+    includeTimeline: String(env.SYNC_INCLUDE_TIMELINE) === "true",
+  };
+  const errors: string[] = [];
+  let days = 0;
+  let activities = 0;
+  let files = 0;
+
+  state.lastAttemptAt = ctx.syncedAt;
+  state.lastTrigger = options.trigger;
+  await saveState(env, state);
+
+  try {
+    const garmin = new GarminClient({
+      apiKey: env.GARMIN_API_KEY,
+      region: env.GARMIN_REGION,
+      kv: env.OAUTH_KV,
+    });
+    const drive = new DriveClient(env);
+    const todayDate = today(ctx.timeZone);
+    const backfillDays = integer(env.SYNC_BACKFILL_DAYS, 90);
+    const maxDays = integer(env.SYNC_MAX_DAYS_PER_RUN, 7);
+    const maxActivities = integer(env.SYNC_MAX_ACTIVITIES_PER_RUN, 3);
+    const summaryDays = integer(env.SYNC_SUMMARY_DAYS, 90);
+
+    const dailyData: DailyData[] = [];
+    let cursor = state.backfillDone ? addDays(todayDate, -2) : (state.dailyCursor ?? addDays(todayDate, -(backfillDays - 1)));
+    while (cursor <= todayDate && days < maxDays) {
+      try {
+        const data = await fetchDaily(garmin, cursor);
+        dailyData.push(data);
+        await drive.upload(`daily/${cursor}.md`, renderDaily(data, ctx), "text/markdown");
+        days++;
+        files++;
+        cursor = addDays(cursor, 1);
+        state.dailyCursor = cursor;
+        await saveState(env, state);
+      } catch (error) {
+        // Keep the cursor on the failed day so the next run retries it.
+        errors.push(`daily ${cursor}: ${message(error)}`);
+        break;
+      }
+    }
+    if (!state.backfillDone && cursor > todayDate) {
+      state.backfillDone = true;
+      await saveState(env, state);
+    }
+
+    const activityStart = addDays(todayDate, -(summaryDays - 1));
+    const allActivities = await fetchActivities(garmin, activityStart, todayDate);
+    const totals = {
+      week: activityTotals(allActivities.map(totalsRow), "week"),
+      month: activityTotals(allActivities.map(totalsRow), "month"),
+    };
+    const synced = new Set(state.syncedActivityIds);
+    const recentCutoff = addDays(todayDate, -2);
+    const candidates = allActivities.filter((activity) => {
+      const id = activityId(activity);
+      return id && (!synced.has(id) || activityDate(activity) >= recentCutoff);
+    });
+
+    const weeks = new Set<string>([isoWeek(isoWeekStart(todayDate))]);
+    const months = new Set<string>([todayDate.slice(0, 7)]);
+    for (const activity of candidates.slice(0, maxActivities)) {
+      const id = activityId(activity);
+      if (!id) continue;
+      try {
+        await syncActivity(garmin, drive, activity, ctx, errors);
+        activities++;
+        files += 3;
+        state.syncedActivityIds = [id, ...state.syncedActivityIds.filter((value) => value !== id)].slice(0, MAX_ACTIVITY_IDS);
+        weeks.add(isoWeek(isoWeekStart(activityDate(activity))));
+        months.add(activityDate(activity).slice(0, 7));
+      } catch (error) {
+        errors.push(`activity ${id}: ${message(error)}`);
+      }
+      await saveState(env, state);
+    }
+
+    for (const week of weeks) {
+      const rows = totals.week.filter((row) => isoWeek(String(row.weekStarting ?? "")) === week);
+      await drive.upload(
+        `weekly/${week}.md`,
+        renderPeriod("week", week, totals.week, allActivities, ctx),
+        "text/markdown",
+      );
+      files++;
+      if (rows.length === 0) continue;
+    }
+    for (const month of months) {
+      const rows = totals.month.filter((row) => row.month === month);
+      await drive.upload(`monthly/${month}.md`, renderPeriod("month", month, totals.month, allActivities, ctx), "text/markdown");
+      files++;
+      if (rows.length === 0) continue;
+    }
+
+    const recent = allActivities.filter((activity) => activityDate(activity) >= addDays(todayDate, -6));
+    if (state.backfillDone || dailyData.some((day) => day.date === todayDate)) {
+      await drive.upload(
+        "latest-summary.md",
+        renderLatestSummary(dailyData.slice(-7), recent, ctx),
+        "text/markdown",
+      );
+      files++;
+    }
+    await drive.upload("README.md", renderReadme(ctx), "text/markdown");
+    files++;
+
+    state.lastSuccessAt = ctx.syncedAt;
+    state.lastError = errors.length > 0 ? `${errors.length} item(s) failed: ${errors[0]}` : undefined;
+    state.counts = { days, activities, files };
+    await saveState(env, state);
+    return {
+      status: "ok",
+      days,
+      activities,
+      files,
+      ...(errors.length > 0 && { errors: errors.slice(0, 10) }),
+    };
+  } catch (error) {
+    state.lastError = message(error);
+    await saveState(env, state);
+    return { status: "error", reason: state.lastError };
+  } finally {
+    await releaseLock(env);
+  }
+}
+
+async function fetchDaily(garmin: GarminClient, date: string): Promise<DailyData> {
+  const summary = await safeGet(garmin, "/usersummary-service/usersummary/daily", { calendarDate: date });
+  const sleep = await safeGet(garmin, "/sleep-service/sleep/dailySleep", { date });
+  const hrv = await safeGet(garmin, `/hrv-service/hrv/${date}`);
+  return { date, summary, sleep, hrv };
+}
+
+async function fetchActivities(garmin: GarminClient, start: string, end: string): Promise<Row[]> {
+  const all: Row[] = [];
+  for (let offset = 0; offset < 500; offset += 100) {
+    const page =
+      (await garminRetry(() =>
+        garmin.getJson<Row[]>("/activitylist-service/activities/search/activities", {
+          start: offset,
+          limit: 100,
+          startDate: start,
+          endDate: end,
+        }),
+      )) ?? [];
+    all.push(...page);
+    if (page.length < 100) break;
+  }
+  return all;
+}
+
+async function syncActivity(
+  garmin: GarminClient,
+  drive: DriveClient,
+  activity: Row,
+  ctx: SyncContext,
+  errors: string[],
+): Promise<void> {
+  const id = activityId(activity);
+  if (!id) return;
+  const detail = await safeGet(garmin, `/activity-service/activity/${id}`);
+  let fit = null;
+  try {
+    const bytes = await garminRetry(() => garmin.getBytes(`/download-service/files/activity/${id}`));
+    const file = unzipActivity(bytes).find(({ name }) => /\.fit$/i.test(name));
+    if (file) {
+      fit = decodeFit(file.name, file.data, {
+        includeRecords: ctx.includeTimeline,
+        maxRecords: 500,
+        splitDistance: 1000,
+        ...(ctx.includeTimeline && { sampleSeconds: 60 }),
+      });
+    }
+  } catch (error) {
+    if (statusOf(error) !== 404) errors.push(`activity ${id} FIT: ${message(error)}`);
+  }
+  const data: ActivityData = { activity, detail, fit };
+  const date = activityDate(activity);
+  await drive.upload(`activities/${date}_${id}.md`, renderActivity(data, ctx), "text/markdown");
+  await drive.upload(`activities/details/${id}.json`, renderActivityDetails(data, ctx), "application/json");
+  await drive.upload(`activities/splits/${id}.csv`, renderSplitsCsv(fit), "text/csv");
+}
+
+async function safeGet(garmin: GarminClient, path: string, query?: Record<string, string>): Promise<Row | null> {
+  try {
+    return await garminRetry(() => garmin.getJson<Row>(path, query));
+  } catch (error) {
+    if (statusOf(error) === 404) return null;
+    throw error;
+  }
+}
+
+/** Back off on Garmin 429/5xx responses; other errors (404, invalid key) fail fast. */
+async function garminRetry<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await run();
+    } catch (error) {
+      const status = statusOf(error);
+      if (attempt >= 2 || (status !== 429 && (status ?? 0) < 500)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+    }
+  }
+}
+
+function statusOf(error: unknown): number | undefined {
+  return error && typeof error === "object" && "status" in error ? Number((error as { status: unknown }).status) : undefined;
+}
+
+function activityId(activity: Row): string | undefined {
+  const value = activity.activityId;
+  return typeof value === "number" || (typeof value === "string" && value) ? String(value) : undefined;
+}
+
+function totalsRow(activity: Row): Row {
+  const type = activity.activityType;
+  const typeKey = type && typeof type === "object" ? (type as Row).typeKey : type;
+  return {
+    activityType: typeKey ? String(typeKey) : "other",
+    startTimeLocal: activity.startTimeLocal,
+    distance: activity.distance,
+    duration: activity.duration,
+    movingDuration: activity.movingDuration,
+    elevationGain: activity.elevationGain,
+    averageHR: activity.averageHR,
+    calories: activity.calories,
+    activityTrainingLoad: activity.activityTrainingLoad,
+  };
+}
+
+function integer(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export type { SyncState };

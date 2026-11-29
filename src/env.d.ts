@@ -2,6 +2,11 @@
 interface Env {
   /** Injected by OAuthProvider into the default handler. */
   OAUTH_PROVIDER: import("@cloudflare/workers-oauth-provider").OAuthHelpers;
+  /** Optional Google OAuth client for Drive sync. */
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  /** Optional Drive folder created by this app; otherwise a Garmin folder is created. */
+  GOOGLE_DRIVE_FOLDER_ID?: string;
 }
 
 declare namespace Cloudflare {

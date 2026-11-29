@@ -14,6 +14,7 @@ Everyone deploys it to their own Cloudflare account with their own Garmin key: i
 - [Tests, CI and evals](#tests-ci-and-evals)
 - [Deployment](#deployment)
 - [Connecting a client](#connecting-a-client)
+- [Google Drive sync (optional)](#google-drive-sync-optional)
 - [Operations](#operations)
 - [Security](#security)
 - [Limits](#limits)
@@ -25,6 +26,7 @@ Everyone deploys it to their own Cloudflare account with their own Garmin key: i
 ```
 MCP client  ──OAuth 2.1──▶ garmin-mcp Worker ─┬─ /authorize       consent page, behind Cloudflare Access
 (Claude, Cursor…)                              ├─ /token, /register, /.well-known/*   OAuth server (OAuthProvider)
+                                               ├─ /sync, /oauth/google   optional Drive sync, also behind Access
                                                └─ /mcp            MCP server (Streamable HTTP, stateless)
                                                                    └─▶ personal.connectapi.garmin.com
 ```
@@ -52,6 +54,7 @@ On top of forwarding API calls, the server shapes the responses so a model reads
 - **Decoded FIT files:** `garmin_get_activity_fit` downloads the original ZIP and decodes it with Garmin's [official FIT SDK](https://github.com/garmin/fit-javascript-sdk). It returns sessions, laps, per-kilometre splits computed from every record (pace, average heart rate, cadence, power and ascent), Garmin's own splits, time in zones and, on request, the timeline. Long runs stay within one result: `sampleSeconds` averages the timeline into per-minute or per-five-minute buckets (moving time and distance covered, plus time-weighted heart rate, pace, cadence, power, altitude and ascent), and `window` restricts the timeline to an elapsed-time or distance range, such as the second half or the last 5 km. Pauses (gaps over 30 s) are left out of split and bucket time and distance.
 - **Actionable errors:** Garmin failures (expired key, invalid range, 429…) reach the model as tool errors that say how to fix them.
 - **"Today" in your time zone:** set by `TIMEZONE`. The server instructions include today's date and weekday.
+- **Optional Drive export:** an hourly cron can write daily, activity, weekly and monthly Markdown/JSON/CSV files to a private Google Drive folder, so ChatGPT's Drive app (or any tool) can read the data without a custom MCP connection. Off until you enable it; see [Google Drive sync](#google-drive-sync-optional).
 
 ## Tools and prompts
 
@@ -103,6 +106,7 @@ src/
   index.ts              Entry point: OAuthProvider protects /mcp and serves /authorize
   env.d.ts              Types for the bindings OAuthProvider adds at runtime
   auth/authorize.ts     Consent page, served only to requests that passed Cloudflare Access
+  auth/access.ts        Owner check shared by /authorize and the sync routes
   garmin/
     client.ts           Personal API client: key exchange, token cache, errors
     dates.ts            Dates: "today" per time zone, range windows
@@ -113,11 +117,19 @@ src/
     result.ts           Response formatting: cleanup, timestamps, size cap, errors
     summaries.ts        Compact views and aggregations (period, groupBy)
     tools/              Tools by area: daily, sleep, activities, body, profile
+  sync/
+    google.ts           Google OAuth: consent URL, code exchange, refresh, revoke
+    drive.ts            Drive v3 client: folders, idempotent text upload, retries
+    format.ts           Markdown/JSON/CSV renderers and GPS sanitisation
+    engine.ts           Backfill, incremental sync, cursors, partial failure
+    state.ts            Sync state and best-effort lock in SYNC_KV
+    routes.ts           /sync and /oauth/google routes, owner-only setup page
 test/                   Vitest suite running inside workerd (Garmin mocked)
 evals/                  Synthetic prompts and a runner to test with real Claude
 docs/quickstart.ja.md   Japanese step-by-step self-hosting guide
 docs/garmin-personal-api.md  Garmin API onboarding, restrictions and data availability
 docs/chatgpt-connector.md    ChatGPT plan/platform support and setup
+docs/google-drive-sync.ja.md Japanese Google Drive sync setup
 .github/workflows/      CI: typecheck and tests on every push and PR
 wrangler.jsonc          Worker configuration: bindings, variables, required secrets
 worker-configuration.d.ts  Types generated with `pnpm cf-typegen`
@@ -132,7 +144,10 @@ They live in `.env` locally and as Worker secrets in production. They never go t
 | Name | What it is | Where to get it |
 |---|---|---|
 | `GARMIN_API_KEY` | The Personal API key of your Garmin Connect account. The server exchanges it for 24-hour tokens. | In [Garmin Connect → Personal API](https://connect.garmin.com/app/settings/personalApiToken), signed in on the web: *Create Key*, accept the terms and pick an expiry (30, 90, 180 days or 1 year). It is shown **only once**. Only one key can be active: creating another requires deleting the current one. |
-| `ACCESS_AUD` | Audience (AUD) tag of the Cloudflare Access application that protects `/authorize`. The Worker only serves the consent page to requests Access authenticated for this application, so nothing else can approve clients. It is not secret, but it is specific to your account. | Zero Trust → Access → Applications → your application → *Overview* (see [Cloudflare Access](#cloudflare-access)). Locally, keep `local-dev`. |
+| `ACCESS_AUD` | Audience (AUD) tag of the Cloudflare Access application that protects `/authorize`, `/sync` and `/oauth/google`. The Worker only serves the consent page to requests Access authenticated for this application, so nothing else can approve clients. It is not secret, but it is specific to your account. | Zero Trust → Access → Applications → your application → *Overview* (see [Cloudflare Access](#cloudflare-access)). Locally, keep `local-dev`. |
+| `GOOGLE_CLIENT_ID` | Optional. OAuth client ID of a Google Cloud **Web application**, used only for Drive sync. Without it the sync routes answer "not configured" and MCP keeps working. | Google Cloud Console → APIs & Services → Credentials → Create credentials → OAuth client ID → Web application. Add `https://garmin-mcp.<subdomain>.workers.dev/oauth/google/callback` as an authorized redirect URI. See [docs/google-drive-sync.ja.md](docs/google-drive-sync.ja.md). |
+| `GOOGLE_CLIENT_SECRET` | Optional. The matching client secret. | Same OAuth client as above. |
+| `GOOGLE_DRIVE_FOLDER_ID` | Optional. Id of a folder **created by this app** (for example after moving it). With `drive.file` the app cannot write to an arbitrary pre-existing folder. | Usually leave empty: the first sync creates a private `Garmin` folder. |
 
 ### Garmin API access
 
@@ -159,12 +174,20 @@ Set in `wrangler.jsonc`, under `vars`. They are not secret.
 |---|---|---|
 | `GARMIN_REGION` | `global` | `global` uses `personal.connectapi.garmin.com`; `cn` uses the Garmin Connect China endpoint. |
 | `TIMEZONE` | `Asia/Tokyo` | IANA time zone used to resolve "today" when a tool gets no date. Change it to your own zone. |
+| `SYNC_BACKFILL_DAYS` | `90` | Days of history the first Drive sync walks back through. |
+| `SYNC_MAX_DAYS_PER_RUN` | `7` | Daily files per invocation, to stay inside Workers CPU and subrequest limits. |
+| `SYNC_MAX_ACTIVITIES_PER_RUN` | `3` | Activities (and FIT decodes) per invocation. |
+| `SYNC_SUMMARY_DAYS` | `90` | Activity window for the weekly and monthly summaries. |
+| `SYNC_INCLUDE_GPS` | `false` | Keep GPS coordinates and location names in the Drive output. |
+| `SYNC_INCLUDE_TIMELINE` | `false` | Include the FIT record timeline (sampled every 60 s) in the details JSON. |
+| `SYNC_DRIVE_FOLDER` | `Garmin` | Name of the private folder the app creates in My Drive. |
 
 ### Bindings
 
 | Binding | Type | Purpose |
 |---|---|---|
 | `OAUTH_KV` | KV namespace (`garmin-mcp-oauth-kv`) | OAuth state: registered clients, granted consents and tokens (stored only as hashes, with their data encrypted). It also caches the Garmin token so every Worker instance shares it. |
+| `SYNC_KV` | KV namespace (`garmin-mcp-sync-kv`) | Sync state, Google refresh token, Drive folder ids and the best-effort run lock. Created on the first deploy that includes it. |
 
 ### Cloudflare Access
 
@@ -176,7 +199,8 @@ Set in `wrangler.jsonc`, under `vars`. They are not secret.
    - **Login method:** *One-time PIN*, the only one enabled, with *instant auth* so you skip the provider screen.
    - **Policy:** *Allow*, include *Emails* → your email address.
    - **Session duration:** 24 hours is a good default.
-3. Copy the application's **Application Audience (AUD) tag** and store it as `ACCESS_AUD`.
+3. Optional Drive sync: add two more public hostnames to the same application, `garmin-mcp.<your-subdomain>.workers.dev/sync` and `.../oauth/google`. The sync routes fail closed (403) without this Access identity.
+4. Copy the application's **Application Audience (AUD) tag** and store it as `ACCESS_AUD`.
 
 `wrangler dev` simulates Access with the `access.dev` block in `wrangler.jsonc`, so locally `ACCESS_AUD=local-dev` and no sign-in is needed.
 
@@ -240,7 +264,8 @@ Scripts:
   - the full OAuth flow, and that the consent page refuses requests without this Access application's identity;
   - range splitting and search filters;
   - compact views, aggregations and the kilogram conversion;
-  - the FIT decoder: real FIT files generated with the SDK's encoder, including a half-marathon-length activity, pauses and interval sampling.
+  - the FIT decoder: real FIT files generated with the SDK's encoder, including a half-marathon-length activity, pauses and interval sampling;
+  - the Drive sync: OAuth URL/state, idempotent daily and activity uploads, GPS exclusion, weekly/monthly files, disabled sync and the Access guard, with Google Drive mocked.
 - **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `pnpm typecheck` and `pnpm test` on every push to `main` and every pull request. It does not deploy.
 - **Evals:** `evals/prompts.json` holds 26 realistic questions: sleep, recovery, trends, training, totals, and cases with no data or out of scope. They are in Spanish on purpose, plus one in English, to test a non-English user. `evals/run.mjs` runs them through Claude Code in headless mode against a running server, with no tools other than this MCP. It records which tools the model chose, errors, sizes and the answer. It needs the Claude CLI signed in. Results contain your data and go to `evals/results/`, which is git-ignored.
 
@@ -259,9 +284,10 @@ For a Japanese step-by-step guide covering costs, secret storage, rotation and c
 | Worker | `garmin-mcp`, in your Cloudflare account |
 | MCP URL | `https://garmin-mcp.<your-subdomain>.workers.dev/mcp` (the `workers.dev` subdomain of your account) |
 | Root (`/`) | JSON with the name, version and MCP URL, handy as a health check |
-| KV | `garmin-mcp-oauth-kv`, created by the first deploy and reused by later ones |
-| Secrets | `GARMIN_API_KEY`, `ACCESS_AUD` (type `secret_text`) |
-| Access | A self-hosted Access application on `/authorize` that only allows your email |
+| KV | `garmin-mcp-oauth-kv` and `garmin-mcp-sync-kv`, created by the first deploy and reused by later ones |
+| Cron | Hourly trigger (`0 * * * *`) for the optional Drive sync; it is a no-op until sync is enabled |
+| Secrets | `GARMIN_API_KEY`, `ACCESS_AUD`, plus optional `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_DRIVE_FOLDER_ID` |
+| Access | A self-hosted Access application on `/authorize`; add `/sync` and `/oauth/google` for Drive sync |
 | Observability | Workers logs on (dashboard → Workers & Pages → garmin-mcp → Logs) |
 | Preview URLs | Off: the production origin is the only OAuth issuer |
 | How it's deployed | By hand from your machine with `pnpm run deploy`. CI only checks. |
@@ -306,6 +332,20 @@ pnpm check && pnpm run deploy
 
 The client opens `/authorize` in your browser: sign in with the code Access emails you, check the application name and destination on the consent page, and click *Allow*. This flow has been tested end to end with Claude on the web.
 
+## Google Drive sync (optional)
+
+The Worker can copy Garmin data into a private Google Drive folder on an hourly Cron Trigger, so ChatGPT's Google Drive app (or any other tool) can read it without a custom MCP connection. This is off by default.
+
+- **Permission:** the `drive.file` scope only. The Worker can see and write files it created itself; it cannot read the rest of your Drive. It creates a private `Garmin` folder in My Drive on the first run.
+- **Files:** `latest-summary.md`, `daily/YYYY-MM-DD.md`, `activities/YYYY-MM-DD_<id>.md`, `activities/details/<id>.json`, `activities/splits/<id>.csv`, `weekly/YYYY-Www.md`, `monthly/YYYY-MM.md`.
+- **Privacy:** GPS coordinates and location names are excluded unless `SYNC_INCLUDE_GPS=true`; the FIT record timeline is excluded unless `SYNC_INCLUDE_TIMELINE=true`.
+- **Idempotent:** file names are deterministic, so a re-run updates the same files instead of duplicating them. A 90-day backfill is spread over several hourly runs.
+- **Owner-only:** `/sync`, `/sync/setup` and `/oauth/google/*` fail closed with 403 unless Cloudflare Access authenticates you for this application.
+
+Setup (Google Cloud project, OAuth client, secrets, Access hostnames, enabling and revoking) is documented in [`docs/google-drive-sync.ja.md`](docs/google-drive-sync.ja.md). Once deployed, open `/sync/setup`, connect Google Drive, enable sync and run the first sync.
+
+The sync is designed for Workers Paid during the initial backfill: Workers Free has a 10 ms CPU limit and 50 subrequests per invocation, and FIT decoding can exceed both. The defaults (7 days and 3 activities per run) keep each invocation small.
+
 ## Operations
 
 - **The Garmin key expires:** Garmin emails you a week before. Create a new key (deleting the old one) and update the secret. The cached Garmin token stops being used on its own, because the cache is tied to the key.
@@ -332,6 +372,7 @@ The client opens `/authorize` in your browser: sign in with the code Access emai
   - The form carries a single-use handle bound to the browser and cannot be embedded in another site.
   - Only you reach it: Cloudflare Access signs you in with a one-time code to your email, and the Worker fails closed (403) unless the request carries this Access application's identity (`ctx.access`), so it can't be bypassed through another route.
 - **Secrets:** the Garmin key only lives in the Worker's secrets. MCP clients never see it, and it never appears in logs or responses.
+- **Drive sync:** the Google refresh token lives only in `SYNC_KV` (encrypted at rest by Cloudflare) and is never sent to a browser or an MCP client. The OAuth scope is `drive.file`, so the Worker cannot read the rest of your Drive; it creates and updates only its own `Garmin` folder. Disconnecting revokes the token at Google and deletes it from KV.
 - **Read-only:** the Personal API cannot write, and the server only sends `GET` requests.
 - **Personal use:** the Personal API is for the key's owner. This server is meant for a single user and should not be shared with others.
 
@@ -339,8 +380,8 @@ The client opens `/authorize` in your browser: sign in with the code Access emai
 
 - **What the Personal API doesn't offer:** Training Readiness, race predictions, devices, gear, courses, or uploading workouts. It is read-only and on demand, with no webhooks. The Swagger `maxmet` endpoint (VO2 max-related) does work with a Personal API key, but this server has no tool for it yet (see [the API guide](docs/garmin-personal-api.md)).
 - **Rate limits:** Garmin publishes none. The server makes the requests for a range one after another, and `groupBy` scans at most 1,000 activities (10 requests).
-- **CPU:** decoding a long FIT file takes more than the 10 ms of CPU per request of the Workers Free plan. The heaviest FIT file tested in production used 157 ms and worked.
-- **Cost:** a single user's KV and Workers usage fits comfortably in Cloudflare's free tier.
+- **CPU:** decoding a long FIT file takes more than the 10 ms of CPU per request of the Workers Free plan. The heaviest FIT file tested in production used 157 ms and worked. The optional Drive sync also decodes FIT files and does more subrequests; its defaults are sized for Workers Paid during the initial backfill.
+- **Cost:** a single user's MCP traffic, KV and Workers usage fits comfortably in Cloudflare's free tier. A 90-day Drive backfill is likely to need Workers Paid ($5/month) for CPU and subrequest headroom.
 
 ## Troubleshooting
 

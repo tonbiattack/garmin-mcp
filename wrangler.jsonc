@@ -14,15 +14,30 @@
   // OAuth clients, grants and tokens, plus the cached Garmin bearer token.
   // Without an id, the first `wrangler deploy` provisions the namespace
   // ("garmin-mcp-oauth-kv") and later deploys keep using it.
-  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }, { "binding": "SYNC_KV" }],
+  // Hourly Drive sync. The scheduled handler does nothing until sync is
+  // enabled and Google Drive is connected.
+  "triggers": { "crons": ["0 * * * *"] },
   "vars": {
     // "global" (connect.garmin.com) or "cn" (connect.garmin.cn)
     "GARMIN_REGION": "global",
     // IANA time zone used to resolve "today" when a date is omitted
-    "TIMEZONE": "Asia/Tokyo"
+    "TIMEZONE": "Asia/Tokyo",
+    // Drive sync: days of history on the first run, days/activities per
+    // invocation (Workers CPU limits), and the window for weekly/monthly
+    // summaries. GPS and the record timeline stay out unless opted in.
+    "SYNC_BACKFILL_DAYS": "90",
+    "SYNC_MAX_DAYS_PER_RUN": "31",
+    "SYNC_MAX_ACTIVITIES_PER_RUN": "5",
+    "SYNC_SUMMARY_DAYS": "90",
+    "SYNC_INCLUDE_GPS": "false",
+    "SYNC_INCLUDE_TIMELINE": "false",
+    "SYNC_DRIVE_FOLDER": "Garmin"
   },
   // ACCESS_AUD: audience tag of the Cloudflare Access application that
-  // protects /authorize.
+  // protects /authorize, /sync and /oauth/google.
+  // GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET: optional, needed only for Drive
+  // sync. Set them with `wrangler secret put`; without them sync stays off.
   "secrets": {
     "required": ["GARMIN_API_KEY", "ACCESS_AUD"]
   },
