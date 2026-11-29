@@ -173,11 +173,10 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
 
     const recent = allActivities.filter((activity) => activityDate(activity) >= addDays(todayDate, -6));
     if (dailyData.some((day) => day.date === todayDate)) {
-      await drive.upload(
-        "latest-summary.md",
-        renderLatestSummary(dailyData.slice(-7), recent, ctx),
-        "text/markdown",
-      );
+      const recentDays = dailyData
+        .filter((day) => day.date >= addDays(todayDate, -6))
+        .sort((left, right) => left.date.localeCompare(right.date));
+      await drive.upload("latest-summary.md", renderLatestSummary(recentDays, recent, ctx), "text/markdown");
       files++;
     }
     await drive.upload("README.md", renderReadme(ctx), "text/markdown");
