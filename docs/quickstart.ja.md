@@ -138,10 +138,13 @@ https://garmin-mcp.<サブドメイン>.workers.dev/mcp
 | Claude web | カスタムコネクタ | 検証済み（このリポジトリの README に E2E の記載） |
 | Claude デスクトップ / モバイル | web で追加したコネクタ | 未検証（同一アカウントに同期されるとの記載のみ） |
 | Claude Code | `claude mcp add` | ローカル接続は開発で使用。リモートの E2E は未検証 |
-| ChatGPT（web / デスクトップ / Android） | カスタムコネクタ | 未検証。プラン・地域・開発者モードの提供状況で変わる |
+| ChatGPT Business / Enterprise / Edu（web） | カスタム MCP サーバー | 公式には対応。実機 E2E は未検証 |
+| ChatGPT Pro（web） | カスタム MCP（read/fetch のみ） | 公式 FAQ に記載。未検証 |
+| ChatGPT Plus | – | 公式の対応一覧に無い（非対応） |
+| ChatGPT モバイル（Android / iOS） | – | 非対応（公式に「web only」「mobile: No」） |
 | Cursor / VS Code など | Streamable HTTP + OAuth | 未検証 |
 
-未検証のクライアントについて「動く」と約束はできません。接続できた場合は、この表を更新してください。
+ChatGPT のプラン別要件と制約は [ChatGPT connector compatibility](chatgpt-connector.md) にまとめています。モバイルでの ChatGPT 接続は公式に非対応なので、約束しないでください。
 
 ## 7. 費用の目安
 

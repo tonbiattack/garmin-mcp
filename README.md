@@ -117,6 +117,7 @@ test/                   Vitest suite running inside workerd (Garmin mocked)
 evals/                  Synthetic prompts and a runner to test with real Claude
 docs/quickstart.ja.md   Japanese step-by-step self-hosting guide
 docs/garmin-personal-api.md  Garmin API onboarding, restrictions and data availability
+docs/chatgpt-connector.md    ChatGPT plan/platform support and setup
 .github/workflows/      CI: typecheck and tests on every push and PR
 wrangler.jsonc          Worker configuration: bindings, variables, required secrets
 worker-configuration.d.ts  Types generated with `pnpm cf-typegen`
@@ -301,6 +302,7 @@ pnpm check && pnpm run deploy
 
   Then authenticate it from `/mcp`.
 - **Other clients (Cursor, VS Code…):** any MCP client with OAuth and Streamable HTTP transport. Add it with the same URL.
+- **ChatGPT:** custom MCP servers are currently available to Business and Enterprise/Edu workspaces on the web; the ChatGPT mobile apps cannot connect them, and Pro is limited to read/fetch servers. See [`docs/chatgpt-connector.md`](docs/chatgpt-connector.md) for the plan matrix and setup.
 
 The client opens `/authorize` in your browser: sign in with the code Access emails you, check the application name and destination on the consent page, and click *Allow*. This flow has been tested end to end with Claude on the web.
 
