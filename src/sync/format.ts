@@ -187,6 +187,17 @@ export function renderActivity(data: ActivityData, ctx: SyncContext): string {
         ]),
       )
     : "_No per-kilometre splits (the activity has no distance records)._";
+  const splitTimeSum = splits.reduce((total, split) => total + split.seconds, 0);
+  const splitAscentSum = splits.reduce((total, split) => total + (split.ascentMeters ?? 0), 0);
+  const splitTotals = splits.length
+    ? mdTable(
+        ["Measure", "Sum of splits", "Session"],
+        [
+          ["Time (elapsed records)", duration(splitTimeSum), duration(session.totalTimerTime)],
+          ["Ascent (raw records)", number(splitAscentSum, "m"), `${number(session.totalAscent, "m")} (Garmin smoothed)`],
+        ],
+      )
+    : "";
 
   const zones = sessionHrZones(fit);
   const zoneTable = zones.length
@@ -233,9 +244,13 @@ ${type} activity from the Garmin Connect Personal API.${ctx.includeGps ? "" : " 
 
 ${overview}
 
-## Per-kilometre splits
+## Per-kilometre splits (record-based)
 
 ${splitTable}
+
+${splitTotals}
+
+Splits are computed at exact kilometre boundaries from the raw records. Their time is elapsed record time, so automatic pauses can make the sum longer than Garmin's timer time. The ascent column is the raw record sum, not Garmin's smoothed session ascent: use the Laps table for comparisons with the session.
 
 ## Heart-rate zones
 
@@ -249,14 +264,15 @@ ${lapTable}
 
 ${lapTotals}
 
-Timer time excludes pauses; elapsed time includes them. Lap ascent is Garmin's rounded per-lap value, so the sum can differ from the session total by rounding.
+Timer time excludes pauses; elapsed time includes them. Lap ascent is Garmin's rounded per-lap value, so the sum can differ from the session total by rounding. Lap times are also rounded to whole seconds, so adding the displayed lap rows can differ by a few seconds from the session.
 
 ## Data definitions
 
 - **Cadence:** the Garmin API summary uses steps/min for running. FIT lap and split cadence is **per leg**, so the tables above double it for running; the details JSON and CSV keep the raw FIT value.
 - **HR zones:** taken from the FIT session \`time_in_zone\` message; only zones with time are listed, using the session's own zone boundaries.
 - **Timer vs elapsed:** timer time (moving time) excludes pauses; elapsed time includes them.
-- **Ascent:** session and lap ascent are Garmin's own values; per-lap values are rounded.
+- **Splits vs laps:** the per-kilometre table is record-based at exact km boundaries and uses elapsed record time; the lap table uses Garmin's lap timer and excludes auto-pause time. Use laps for session-level consistency, splits for distance-aligned pace/HR.
+- **Ascent:** session and lap ascent are Garmin's own values; per-lap values are rounded, and split ascent is the unsmoothed record sum.
 
 ## Files
 
