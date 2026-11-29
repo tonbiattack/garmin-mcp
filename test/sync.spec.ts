@@ -14,6 +14,7 @@ import {
   renderLatestSummary,
   renderPeriod,
 } from "../src/sync/format";
+import { describeHrZoneConfig, hrZoneRange, readHrZones } from "../src/sync/zones";
 import { consumeState, createGoogleAuthUrl } from "../src/sync/google";
 import { fitActivity } from "./fit-activity";
 
@@ -303,7 +304,13 @@ describe("sync formatting", () => {
         { totalTimerTime: 50, totalElapsedTime: 60, totalDistance: 500, totalAscent: 5, avgRunningCadence: 88, avgHeartRate: 151 },
       ],
       timeInZone: [
-        { referenceMesg: "session", referenceIndex: 0, timeInHrZone: [10, 20, 30, 40, 0, 0, 0], hrZoneHighBoundary: [100, 120, 140, 160, 180, 200] },
+        {
+          referenceMesg: "session",
+          referenceIndex: 0,
+          hrCalcType: "percentMaxHr",
+          timeInHrZone: [10, 20, 30, 40, 0, 0, 0],
+          hrZoneHighBoundary: [100, 120, 140, 160, 180, 200],
+        },
         ...Array.from({ length: 48 }, (_, index) => ({
           referenceMesg: "lap",
           referenceIndex: index,
@@ -323,9 +330,14 @@ describe("sync formatting", () => {
       fit,
     };
     const markdown = renderActivity(data, ctx);
-    expect(markdown).toContain("≤100 bpm");
-    expect(markdown).toContain("101–120 bpm");
-    expect(markdown).toContain("0:40");
+    // Index 0 is the time below zone 1, so zone 1 is 100-119 with 20 s.
+    expect(markdown).toContain("below 1");
+    expect(markdown).toContain("<100 bpm");
+    expect(markdown).toContain("| 1 | 100–119 bpm | 0:20 |");
+    expect(markdown).toContain("| 2 | 120–139 bpm | 0:30 |");
+    expect(markdown).toContain("| 3 | 140–159 bpm | 0:40 |");
+    expect(markdown).toContain("| 5 | 180–200 bpm | 0:00 |");
+    expect(markdown).toContain("% of maximum heart rate, maximum 200 bpm");
     expect(markdown).not.toContain("Zone 48");
     expect(markdown).toContain("168 steps/min");
     expect(markdown).toContain("Lap totals vs session");
@@ -335,11 +347,144 @@ describe("sync formatting", () => {
     expect(markdown).toContain("11 m");
 
     const details = JSON.parse(renderActivityDetails(data, ctx));
-    expect(details.derived.hrZones).toHaveLength(4);
+    expect(details.derived.hrZones.basis).toBe("percentMaxHr");
+    expect(details.derived.hrZones.zones).toHaveLength(5);
+    expect(details.derived.hrZones.zones[0]).toEqual({ zone: 1, seconds: 20, minBpm: 100, maxBpm: 119 });
+    expect(details.derived.hrZones.belowFirstZoneSeconds).toBe(10);
+    expect(details.derived.hrZones.maxHeartRate).toBe(200);
+    expect(details.derived.hrZones.source).toBe("fit-session");
     expect(details.derived.lapTotals.timerTimeSum).toBe(100);
     expect(details.derived.lapTotals.ascentSum).toBe(10);
     expect(details.derived.lapTotals.session.ascent).toBe(11);
     expect(details.units.cadence).toContain("per leg");
+  });
+
+  it("reads a lactate-threshold basis and an unrecognised one without inventing numbers", () => {
+    const lthr = readHrZones([
+      {
+        referenceMesg: "session",
+        referenceIndex: 0,
+        hrCalcType: "percentLthr",
+        thresholdHeartRate: 170,
+        maxHeartRate: 190,
+        timeInHrZone: [0, 60, 120, 240, 360, 0, 0],
+        hrZoneHighBoundary: [130, 148, 156, 164, 172, 190],
+      },
+    ]);
+    expect(lthr?.basis).toBe("percentLthr");
+    expect(lthr?.thresholdHeartRate).toBe(170);
+    expect(describeHrZoneConfig(lthr!)).toContain("% of lactate-threshold heart rate, maximum 190 bpm, threshold 170 bpm");
+
+    const custom = readHrZones([
+      {
+        referenceMesg: "session",
+        referenceIndex: 0,
+        hrCalcType: "custom",
+        timeInHrZone: [0, 1, 2, 3, 4, 5, 0],
+        hrZoneHighBoundary: [95, 118, 139, 152, 170, 188],
+      },
+    ]);
+    expect(custom?.basis).toBe("custom");
+    expect(custom?.zones.map((zone) => zone.minBpm)).toEqual([95, 118, 139, 152, 170]);
+    expect(custom?.zones.at(-1)).toMatchObject({ zone: 5, minBpm: 170, maxBpm: 188 });
+
+    const unknown = readHrZones([
+      {
+        referenceMesg: "session",
+        referenceIndex: 0,
+        hrCalcType: "somethingNew",
+        timeInHrZone: [0, 1, 2, 3, 4, 5, 0],
+        hrZoneHighBoundary: [90, 110, 130, 150, 170, 190],
+      },
+    ]);
+    expect(unknown?.basis).toBe("unknown");
+    expect(describeHrZoneConfig(unknown!)).toContain('unrecognised hrCalcType "somethingNew"');
+    // The basis is unknown but the recorded boundaries are still reported.
+    expect(unknown?.zones[1]).toEqual({ zone: 2, seconds: 2, minBpm: 110, maxBpm: 129 });
+  });
+
+  it("reports missing boundaries instead of guessing zone numbers", () => {
+    const noBounds = readHrZones([
+      { referenceMesg: "session", referenceIndex: 0, hrCalcType: "percentMaxHr", timeInHrZone: [0, 10, 20, 30, 0, 0, 0] },
+    ]);
+    expect(noBounds?.zones).toEqual([]);
+    expect(noBounds?.boundariesMissing).toBe(true);
+    expect(noBounds?.belowFirstZoneSeconds).toBe(0);
+    expect(hrZoneRange({ zone: 1, seconds: 10 })).toBe("—");
+
+    expect(readHrZones([{ referenceMesg: "lap", referenceIndex: 0, timeInHrZone: [1, 2] }])).toBeNull();
+    expect(readHrZones(undefined)).toBeNull();
+  });
+
+  it("compares the recorded zones with the account's current settings", () => {
+    const ctx = (current: unknown): SyncContext => ({
+      timeZone: "Asia/Tokyo",
+      syncedAt: "2026-11-29T00:00:00Z",
+      includeGps: false,
+      includeTimeline: false,
+      currentHrZones: current as never,
+    });
+    const data: ActivityData = {
+      activity: {
+        activityId: 1,
+        activityName: "Run",
+        startTimeLocal: "2026-11-28 07:00:00",
+        summaryDTO: { activityId: 1, averageRunCadence: 168, distance: 1000, duration: 100, averageSpeed: 10 },
+      },
+      detail: null,
+      fit: {
+        fileName: "x.fit",
+        recordCount: 1,
+        sessions: [{ sport: "running", totalTimerTime: 100, totalDistance: 1000 }],
+        laps: [],
+        timeInZone: [
+          {
+            referenceMesg: "session",
+            referenceIndex: 0,
+            hrCalcType: "percentMaxHr",
+            timeInHrZone: [0, 60, 0, 0, 0, 0, 0],
+            hrZoneHighBoundary: [100, 120, 140, 160, 180, 200],
+          },
+        ],
+        distanceSplits: [],
+      },
+    };
+
+    const matching = renderActivity(
+      data,
+      ctx({
+        settings: [{ sport: "DEFAULT", method: "HR_MAX", basis: "percentMaxHr", floors: [100, 120, 140, 160, 180], maxHeartRate: 200 }],
+        sportSpecific: false,
+      }),
+    );
+    expect(matching).toContain("Current Garmin settings (DEFAULT): 100 / 120 / 140 / 160 / 180 bpm floors, maximum 200 bpm.");
+    expect(matching).toContain("These match the file.");
+    expect(matching).toContain("one zone profile (DEFAULT)");
+
+    const changed = renderActivity(
+      data,
+      ctx({
+        settings: [{ sport: "DEFAULT", method: "HR_RR", basis: "percentHrReserve", floors: [110, 125, 140, 155, 170], maxHeartRate: 190 }],
+        sportSpecific: false,
+      }),
+    );
+    expect(changed).toContain("**These differ from the file's boundaries**");
+
+    const perSport = renderActivity(
+      data,
+      ctx({
+        settings: [
+          { sport: "DEFAULT", method: "HR_MAX", basis: "percentMaxHr", floors: [100, 120, 140, 160, 180], maxHeartRate: 200 },
+          { sport: "RUNNING", method: "HR_MAX", basis: "percentMaxHr", floors: [90, 110, 130, 150, 170], maxHeartRate: 190 },
+        ],
+        sportSpecific: true,
+      }),
+    );
+    expect(perSport).toContain("Current Garmin settings (RUNNING)");
+    expect(perSport).toContain("sport-specific zones");
+
+    const unavailable = renderActivity(data, { ...ctx(undefined), currentHrZones: null });
+    expect(unavailable).toContain("Current Garmin settings: unavailable");
   });
 
   it("filters weekly totals and activities by ISO week across sports", () => {

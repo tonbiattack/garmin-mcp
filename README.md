@@ -130,6 +130,7 @@ docs/quickstart.ja.md   Japanese step-by-step self-hosting guide
 docs/garmin-personal-api.md  Garmin API onboarding, restrictions and data availability
 docs/chatgpt-connector.md    ChatGPT plan/platform support and setup
 docs/google-drive-sync.ja.md Japanese Google Drive sync setup
+docs/heart-rate-zones.ja.md  How Garmin's zones are recorded and read (Japanese)
 .github/workflows/      CI: typecheck and tests on every push and PR
 wrangler.jsonc          Worker configuration: bindings, variables, required secrets
 worker-configuration.d.ts  Types generated with `pnpm cf-typegen`
@@ -158,9 +159,9 @@ The full guide — onboarding, confirmed restrictions, endpoint coverage and the
 | Data | Status |
 |---|---|
 | Activities, activity details and structured workouts | Tools and tests; real-account completeness unverified |
-| Activity FIT file: sessions, laps, per-km splits, zones, timeline | Decoder tested with synthetic FIT; real files unverified |
+| Activity FIT file: sessions, laps, per-km splits, zones, timeline | Decoder tested with synthetic FIT; verified against real files and Garmin Connect's zone display (2026-11-29) |
 | Sleep stages and score, HRV, daily summary, steps, stress, Body Battery, SpO2, hydration | Tools and tests (Garmin mocked); real data unverified |
-| Weight and body composition, fitness age, HR zones, nutrition, menstrual cycle, profile | Tools and tests; real data unverified |
+| Weight and body composition, fitness age, HR zones, nutrition, menstrual cycle, profile | HR zones (`heartRateZones/v2`) verified with a real key (200, per-sport settings); the rest tools and tests only |
 | Training Readiness, race predictions, devices, gear, courses, workout upload, webhooks | Not in the Personal API |
 | VO2 max (`maxmet`) | Verified with a real key (200, 4 entries); no tool here yet |
 
