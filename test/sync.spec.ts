@@ -304,6 +304,9 @@ describe("Drive sync", () => {
     expect(paths).toContain("Garmin/activities/splits/123.csv");
     expect(paths.some((path) => /^Garmin\/weekly\/\d{4}-W\d{2}\.md$/.test(path))).toBe(true);
     expect(paths.some((path) => /^Garmin\/monthly\/\d{4}-\d{2}\.md$/.test(path))).toBe(true);
+    const weekly = drive.paths().find((path) => /^Garmin\/weekly\/\d{4}-W\d{2}\.md$/.test(path))!;
+    expect(drive.fileAt(weekly)!.content).toContain("running");
+    expect(drive.fileAt(weekly)!.content).not.toContain("_No activities._");
 
     const details = drive.fileAt("Garmin/activities/details/123.json")!.content;
     expect(details).not.toContain("positionLat");

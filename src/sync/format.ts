@@ -316,7 +316,9 @@ export function renderPeriod(
   ctx: SyncContext,
 ): string {
   const rows = totals
-    .filter((row) => String(row[kind === "week" ? "weekStarting" : "month"] ?? "") === period)
+    .filter((row) =>
+      kind === "week" ? isoWeek(String(row.weekStarting ?? "")) === period : String(row.month ?? "") === period,
+    )
     .map((row) => [
       text(row.sport),
       number(row.count),
@@ -328,7 +330,11 @@ export function renderPeriod(
       bpm(row.avgHeartRate),
     ]);
   const list = activities
-    .filter((activity) => (kind === "week" ? isoWeekStart(activityDate(activity)) : activityDate(activity).slice(0, 7)) === period)
+    .filter((activity) =>
+      kind === "week"
+        ? isoWeek(isoWeekStart(activityDate(activity))) === period
+        : activityDate(activity).slice(0, 7) === period,
+    )
     .map((activity) => {
       const summary = (activity.summaryDTO as Row | undefined) ?? activity;
       return [
