@@ -147,7 +147,7 @@ The full guide — onboarding, confirmed restrictions, endpoint coverage and the
 | Sleep stages and score, HRV, daily summary, steps, stress, Body Battery, SpO2, hydration | Tools and tests (Garmin mocked); real data unverified |
 | Weight and body composition, fitness age, HR zones, nutrition, menstrual cycle, profile | Tools and tests; real data unverified |
 | Training Readiness, race predictions, devices, gear, courses, workout upload, webhooks | Not in the Personal API |
-| VO2 max (`maxmet`) | Listed in Swagger; no tool here and real-key availability unverified |
+| VO2 max (`maxmet`) | Verified with a real key (200, 4 entries); no tool here yet |
 
 The Swagger reference lists 28 GET endpoints (this server has a tool for 26). Endpoint availability can differ by account, device and region: test with your own key before relying on a metric.
 
@@ -337,7 +337,7 @@ The client opens `/authorize` in your browser: sign in with the code Access emai
 
 ## Limits
 
-- **What the Personal API doesn't offer:** Training Readiness, race predictions, devices, gear, courses, or uploading workouts. It is read-only and on demand, with no webhooks. The Swagger reference does list a `maxmet` endpoint (VO2 max-related) that this server does not expose; whether a Personal API key can read it is unverified (see [the API guide](docs/garmin-personal-api.md)).
+- **What the Personal API doesn't offer:** Training Readiness, race predictions, devices, gear, courses, or uploading workouts. It is read-only and on demand, with no webhooks. The Swagger `maxmet` endpoint (VO2 max-related) does work with a Personal API key, but this server has no tool for it yet (see [the API guide](docs/garmin-personal-api.md)).
 - **Rate limits:** Garmin publishes none. The server makes the requests for a range one after another, and `groupBy` scans at most 1,000 activities (10 requests).
 - **CPU:** decoding a long FIT file takes more than the 10 ms of CPU per request of the Workers Free plan. The heaviest FIT file tested in production used 157 ms and worked.
 - **Cost:** a single user's KV and Workers usage fits comfortably in Cloudflare's free tier.
