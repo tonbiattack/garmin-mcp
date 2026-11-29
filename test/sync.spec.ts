@@ -3,8 +3,17 @@ import { env } from "cloudflare:workers";
 import { zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src";
+import type { DecodedFitFile } from "../src/garmin/fit";
 import { runSync } from "../src/sync/engine";
-import { type ActivityData, type SyncContext, isoWeek, renderActivityDetails } from "../src/sync/format";
+import {
+  type ActivityData,
+  type SyncContext,
+  isoWeek,
+  renderActivity,
+  renderActivityDetails,
+  renderLatestSummary,
+  renderPeriod,
+} from "../src/sync/format";
 import { consumeState, createGoogleAuthUrl } from "../src/sync/google";
 import { fitActivity } from "./fit-activity";
 
@@ -271,6 +280,106 @@ describe("sync formatting", () => {
     expect(json).not.toContain("locationName");
     expect(json).not.toContain("userProfileId");
     expect(renderActivityDetails(data, { ...ctx, includeGps: true })).toContain("positionLat");
+  });
+
+  it("renders only session HR zones and reconciles lap totals", () => {
+    const ctx: SyncContext = { timeZone: "Asia/Tokyo", syncedAt: "2026-11-29T00:00:00Z", includeGps: false, includeTimeline: false };
+    const fit: DecodedFitFile = {
+      fileName: "x.fit",
+      recordCount: 2,
+      sessions: [
+        {
+          sport: "running",
+          totalTimerTime: 100,
+          totalElapsedTime: 120,
+          totalDistance: 1000,
+          totalAscent: 11,
+          avgRunningCadence: 84,
+          avgHeartRate: 150,
+        },
+      ],
+      laps: [
+        { totalTimerTime: 50, totalElapsedTime: 60, totalDistance: 500, totalAscent: 5, avgRunningCadence: 80, avgHeartRate: 150 },
+        { totalTimerTime: 50, totalElapsedTime: 60, totalDistance: 500, totalAscent: 5, avgRunningCadence: 88, avgHeartRate: 151 },
+      ],
+      timeInZone: [
+        { referenceMesg: "session", referenceIndex: 0, timeInHrZone: [10, 20, 30, 40, 0, 0, 0], hrZoneHighBoundary: [100, 120, 140, 160, 180, 200] },
+        ...Array.from({ length: 48 }, (_, index) => ({
+          referenceMesg: "lap",
+          referenceIndex: index,
+          timeInHrZone: [0, 0, 0, 0, 0, 0, 0],
+        })),
+      ],
+      distanceSplits: [{ split: 1, distanceMeters: 1000, seconds: 100, pacePerKm: "1:40", avgHeartRate: 150, avgCadence: 84 }],
+    };
+    const data: ActivityData = {
+      activity: {
+        activityId: 1,
+        activityName: "Run",
+        startTimeLocal: "2026-11-28 07:00:00",
+        summaryDTO: { activityId: 1, averageRunCadence: 168, averageHR: 150, maxHR: 170, distance: 1000, duration: 100, averageSpeed: 10 },
+      },
+      detail: null,
+      fit,
+    };
+    const markdown = renderActivity(data, ctx);
+    expect(markdown).toContain("≤100 bpm");
+    expect(markdown).toContain("101–120 bpm");
+    expect(markdown).toContain("0:40");
+    expect(markdown).not.toContain("Zone 48");
+    expect(markdown).toContain("168 steps/min");
+    expect(markdown).toContain("Lap totals vs session");
+    expect(markdown).toContain("10 m");
+    expect(markdown).toContain("11 m");
+
+    const details = JSON.parse(renderActivityDetails(data, ctx));
+    expect(details.derived.hrZones).toHaveLength(4);
+    expect(details.derived.lapTotals.timerTimeSum).toBe(100);
+    expect(details.derived.lapTotals.ascentSum).toBe(10);
+    expect(details.derived.lapTotals.session.ascent).toBe(11);
+    expect(details.units.cadence).toContain("per leg");
+  });
+
+  it("filters weekly totals and activities by ISO week across sports", () => {
+    const ctx: SyncContext = { timeZone: "Asia/Tokyo", syncedAt: "2026-11-29T00:00:00Z", includeGps: false, includeTimeline: false };
+    const totals = [
+      { sport: "running", weekStarting: "2026-11-23", count: 2, distanceKm: 20, durationHours: 2, movingHours: 1.9, ascentMeters: 50, calories: 1000, avgHeartRate: 145 },
+      { sport: "cycling", weekStarting: "2026-11-23", count: 1, distanceKm: 30, durationHours: 1, movingHours: 1, ascentMeters: 100, calories: 600, avgHeartRate: 130 },
+      { sport: "all", weekStarting: "2026-11-23", count: 3, distanceKm: 50, durationHours: 3, movingHours: 2.9, ascentMeters: 150, calories: 1600, avgHeartRate: 140 },
+    ];
+    const activities = [
+      { activityId: 1, activityName: "Monday Run", activityType: { typeKey: "running" }, startTimeLocal: "2026-11-23 00:10:00", distance: 10_000, duration: 3600, averageHR: 140 },
+      { activityId: 2, activityName: "Sunday Run", activityType: { typeKey: "running" }, startTimeLocal: "2026-11-29 23:50:00", distance: 10_000, duration: 3600, averageHR: 150 },
+      { activityId: 3, activityName: "Previous Sunday", activityType: { typeKey: "running" }, startTimeLocal: "2026-11-22 23:50:00", distance: 5000, duration: 1800, averageHR: 130 },
+    ];
+    const markdown = renderPeriod("week", "2026-W48", totals, activities, ctx);
+    expect(markdown).toMatch(/\| running \| 2 \| 20 km/);
+    expect(markdown).toContain("Monday Run");
+    expect(markdown).toContain("Sunday Run");
+    expect(markdown).not.toContain("Previous Sunday");
+    expect(markdown).toContain("cycling");
+    expect(renderPeriod("week", "2026-W48", [], [], ctx)).toContain("_No activities._");
+  });
+
+  it("adds HRV and this week's running to latest-summary", () => {
+    const ctx: SyncContext = { timeZone: "Asia/Tokyo", syncedAt: "2026-11-29T00:00:00Z", includeGps: false, includeTimeline: false };
+    const days = [
+      {
+        date: "2026-11-29",
+        summary: { totalSteps: 1000, totalDistanceMeters: 8000, restingHeartRate: 50, averageStressLevel: 20, bodyBatteryHighestValue: 80, bodyBatteryLowestValue: 20 },
+        sleep: { sleepTimeSeconds: 27_000, sleepScores: { overall: { value: 80 } } },
+        hrv: { hrvSummary: { lastNightAvg: 58, weeklyAvg: 63, status: "BALANCED" } },
+      },
+    ];
+    const activities = [
+      { activityId: 1, activityName: "Run", activityType: { typeKey: "running" }, startTimeLocal: "2026-11-28 07:00:00", distance: 10_000, duration: 3600, averageHR: 140 },
+    ];
+    const markdown = renderLatestSummary(days, activities, ctx);
+    expect(markdown).toContain("HRV last night");
+    expect(markdown).toContain("58 ms");
+    expect(markdown).toContain("BALANCED");
+    expect(markdown).toContain("This week's running");
+    expect(markdown).toContain("1 sessions · 10.00 km · 1:00:00");
   });
 });
 
