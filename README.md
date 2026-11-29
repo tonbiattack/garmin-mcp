@@ -339,7 +339,7 @@ The Worker can copy Garmin data into a private Google Drive folder on an hourly 
 - **Permission:** the `drive.file` scope only. The Worker can see and write files it created itself; it cannot read the rest of your Drive. It creates a private `Garmin` folder in My Drive on the first run.
 - **Files:** `latest-summary.md`, `daily/YYYY-MM-DD.md`, `activities/YYYY-MM-DD_<id>.md`, `activities/details/<id>.json`, `activities/splits/<id>.csv`, `weekly/YYYY-Www.md`, `monthly/YYYY-MM.md`.
 - **Privacy:** GPS coordinates and location names are excluded unless `SYNC_INCLUDE_GPS=true`; the FIT record timeline is excluded unless `SYNC_INCLUDE_TIMELINE=true`.
-- **Idempotent:** file names are deterministic, so a re-run updates the same files instead of duplicating them. A 90-day backfill is spread over several hourly runs.
+- **Idempotent:** file names are deterministic, so a re-run updates the same files instead of duplicating them. A 90-day backfill starts at today and walks backwards, so recent data is available after the first run; the rest is spread over several hourly runs.
 - **Owner-only:** `/sync`, `/sync/setup` and `/oauth/google/*` fail closed with 403 unless Cloudflare Access authenticates you for this application.
 
 Setup (Google Cloud project, OAuth client, secrets, Access hostnames, enabling and revoking) is documented in [`docs/google-drive-sync.ja.md`](docs/google-drive-sync.ja.md). Once deployed, open `/sync/setup`, connect Google Drive, enable sync and run the first sync.
