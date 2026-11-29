@@ -75,8 +75,8 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
     const drive = new DriveClient(env);
     const todayDate = today(ctx.timeZone);
     const backfillDays = integer(env.SYNC_BACKFILL_DAYS, 90);
-    const maxDays = integer(env.SYNC_MAX_DAYS_PER_RUN, 7);
-    const maxActivities = integer(env.SYNC_MAX_ACTIVITIES_PER_RUN, 3);
+    const maxDays = integer(env.SYNC_MAX_DAYS_PER_RUN, 3);
+    const maxActivities = integer(env.SYNC_MAX_ACTIVITIES_PER_RUN, 1);
     const summaryDays = integer(env.SYNC_SUMMARY_DAYS, 90);
 
     const dailyData: DailyData[] = [];
