@@ -147,7 +147,7 @@ Garmin/
 
 注意:
 
-- Google Drive アプリの提供状況は **プラン・地域・ワークスペース設定** に依存します。ChatGPT Plus での利用可否は、このリポジトリではまだ実機検証していません。
+- Google Drive アプリの提供状況は **プラン・地域・ワークスペース設定** に依存します。このアカウントでは ChatGPT Plus の **web とスマホアプリ** の両方で、Google Drive 連携から読み取り・分析できることを確認しました（2026-12-01）。別アカウントでは Settings → Apps に Google Drive があるか確認してください。
 - Google Drive の索引反映には遅延があります。同期直後のファイルが見えない場合は、少し待つか、ファイルへのリンクを直接貼ってください。
 - 生成ファイルは Markdown / JSON / CSV です。ChatGPT が読めない形式だった場合は、Google Docs 変換を検討してください（未実装）。
 
@@ -172,5 +172,5 @@ Garmin/
   - `/sync/setup` から Google Drive を接続し、同期を有効化。実 Garmin データを `Garmin` フォルダへ書き込み、`daily/`、`activities/`、`weekly/`、`monthly/`、`latest-summary.md`、`README.md` を確認。
   - 無料枠で「7 日 / 3 活動」は 50 サブリクエスト上限で失敗し、「3 日 / 1 活動」で成功。
   - ChatGPT Plus（web）の Google Drive 連携から `latest-summary.md` を読み、ランニング・睡眠・HRV・週間距離の分析ができた。この検証で週次集計のバグが見つかり、修正済み。
-- ChatGPT のスマホアプリからの読み取りは未検証です（同じアカウントの Google Drive 連携を使う想定）。
+- ChatGPT の**スマホアプリ**からも、同じアカウントの Google Drive 連携で `Garmin` フォルダを参照し、最新ランニング・睡眠/HRV・週間距離を分析できることを確認しました（2026-12-01、実機）。
 - 同意画面は **Testing** のままです。リフレッシュトークンは 7 日で失効するため、継続利用には 7 日ごとの再接続、または本番公開が必要です。本番公開にはホームページ URL とプライバシーポリシー URL の設定が必要で、この環境では未設定です。
