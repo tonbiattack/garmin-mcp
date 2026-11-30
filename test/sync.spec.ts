@@ -240,6 +240,30 @@ function syncEnv(overrides: Record<string, unknown> = {}): Env {
   } as unknown as Env;
 }
 
+/** Wrap the test KV so a run's writes can be attributed to a key. */
+function countingKv(): { kv: KVNamespace; puts: Map<string, number>; deletes: Map<string, number> } {
+  const puts = new Map<string, number>();
+  const deletes = new Map<string, number>();
+  const base = env.SYNC_KV;
+  const bump = (map: Map<string, number>, key: unknown) => {
+    const name = String(key);
+    map.set(name, (map.get(name) ?? 0) + 1);
+  };
+  const kv = {
+    get: (...args: unknown[]) => (base.get as (...a: unknown[]) => Promise<unknown>)(...args),
+    put: (...args: unknown[]) => {
+      bump(puts, args[0]);
+      return (base.put as (...a: unknown[]) => Promise<void>)(...args);
+    },
+    delete: (...args: unknown[]) => {
+      bump(deletes, args[0]);
+      return (base.delete as (...a: unknown[]) => Promise<void>)(...args);
+    },
+    list: (...args: unknown[]) => (base.list as (...a: unknown[]) => Promise<unknown>)(...args),
+  } as unknown as KVNamespace;
+  return { kv, puts, deletes };
+}
+
 async function seedState(enabled = true): Promise<void> {
   await env.SYNC_KV.put(
     "sync:state",
@@ -617,6 +641,28 @@ describe("Drive sync", () => {
     const latest = drive.fileAt("Garmin/latest-summary.md")!.content;
     expect(latest).toContain("HRV last night");
     expect(latest).not.toContain(dateMinus(10));
+  });
+
+  it("writes sync state and the folder cache only when they change", async () => {
+    await seedState();
+    const drive = new FakeDrive();
+    installFetchMock(drive);
+    const counted = countingKv();
+
+    // First run creates folders and the cache.
+    await runSync(syncEnv({ SYNC_KV: counted.kv }), { trigger: "test" });
+    counted.puts.clear();
+    counted.deletes.clear();
+
+    const result = await runSync(syncEnv({ SYNC_KV: counted.kv }), { trigger: "test" });
+    expect(result.status).toBe("ok");
+    // A warm cache must not be rewritten per uploaded file.
+    expect(counted.puts.get("drive:folders") ?? 0).toBe(0);
+    // Start, daily checkpoint, activity checkpoint, final.
+    expect(counted.puts.get("sync:state") ?? 0).toBeLessThanOrEqual(4);
+    const total = [...counted.puts.values()].reduce((sum, count) => sum + count, 0);
+    // state 4 + lock 1; token cache stays untouched while it is fresh.
+    expect(total).toBe(5);
   });
 
   it("does nothing while sync is disabled", async () => {

@@ -131,6 +131,7 @@ docs/garmin-personal-api.md  Garmin API onboarding, restrictions and data availa
 docs/chatgpt-connector.md    ChatGPT plan/platform support and setup
 docs/google-drive-sync.ja.md Japanese Google Drive sync setup
 docs/heart-rate-zones.ja.md  How Garmin's zones are recorded and read (Japanese)
+docs/kv-writes.ja.md    Workers KV write budget and the measures that keep it under 200/day (Japanese)
 .github/workflows/      CI: typecheck and tests on every push and PR
 wrangler.jsonc          Worker configuration: bindings, variables, required secrets
 worker-configuration.d.ts  Types generated with `pnpm cf-typegen`
