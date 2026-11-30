@@ -330,7 +330,7 @@ pnpm check && pnpm run deploy
 
   Then authenticate it from `/mcp`.
 - **Other clients (Cursor, VS Code…):** any MCP client with OAuth and Streamable HTTP transport. Add it with the same URL.
-- **ChatGPT:** custom MCP servers are currently available to Business and Enterprise/Edu workspaces on the web; the ChatGPT mobile apps cannot connect them, and Pro is limited to read/fetch servers. See [`docs/chatgpt-connector.md`](docs/chatgpt-connector.md) for the plan matrix and setup.
+- **ChatGPT:** custom MCP servers are currently available to Business and Enterprise/Edu workspaces on the web; the ChatGPT mobile apps cannot connect them, and Pro is limited to read/fetch servers. For mobile ChatGPT, use the optional Google Drive sync instead: it has been verified on a phone reading the `Garmin` folder. See [`docs/chatgpt-connector.md`](docs/chatgpt-connector.md) for the plan matrix and setup.
 
 The client opens `/authorize` in your browser: sign in with the code Access emails you, check the application name and destination on the consent page, and click *Allow*. This flow has been tested end to end with Claude on the web.
 
