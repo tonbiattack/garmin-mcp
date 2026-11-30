@@ -98,17 +98,21 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
         files++;
         cursor = addDays(cursor, step);
         state.dailyCursor = cursor;
-        await saveState(env, state);
       } catch (error) {
         // Keep the cursor on the failed day so the next run retries it.
         errors.push(`daily ${cursor}: ${message(error)}`);
         break;
       }
     }
+    // One checkpoint per batch, not per day: a crash can re-fetch at most the
+    // days already uploaded in this run (the files are idempotent), while the
+    // cursor still advances so a later run resumes from the last saved batch.
+    let dailyCheckpoint = days > 0;
     if (!state.backfillDone && !inRange(cursor)) {
       state.backfillDone = true;
-      await saveState(env, state);
+      dailyCheckpoint = true;
     }
+    if (dailyCheckpoint) await saveState(env, state);
 
     // The backfill walks into the past, so the newest days are not in this
     // run's window after the first run. Refresh them every time so
@@ -154,8 +158,8 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
       } catch (error) {
         errors.push(`activity ${id}: ${message(error)}`);
       }
-      await saveState(env, state);
     }
+    if (activities > 0) await saveState(env, state);
 
     for (const week of weeks) {
       const rows = totals.week.filter((row) => isoWeek(String(row.weekStarting ?? "")) === week);

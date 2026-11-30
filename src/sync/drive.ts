@@ -33,7 +33,12 @@ export class DriveClient {
   /** Folder id for a slash-separated path; empty path is the root folder. */
   async ensureFolder(path: string): Promise<string> {
     const cache = await this.folders();
-    if (path === "") return this.rootFolder(cache);
+    const before = JSON.stringify(cache);
+    if (path === "") {
+      const id = await this.rootFolder(cache);
+      if (JSON.stringify(cache) !== before) await this.env.SYNC_KV.put(FOLDERS_KEY, JSON.stringify(cache));
+      return id;
+    }
 
     const segments = path.split("/").filter(Boolean);
     let parent = await this.rootFolder(cache);
@@ -50,7 +55,9 @@ export class DriveClient {
       cache[key] = id;
       parent = id;
     }
-    await this.env.SYNC_KV.put(FOLDERS_KEY, JSON.stringify(cache));
+    // Every upload resolves its folder. Writing the cache unconditionally made
+    // one KV write per file even when nothing changed.
+    if (JSON.stringify(cache) !== before) await this.env.SYNC_KV.put(FOLDERS_KEY, JSON.stringify(cache));
     return parent;
   }
 
@@ -110,7 +117,6 @@ export class DriveClient {
   private async rootFolder(cache: FolderCache): Promise<string> {
     if (this.env.GOOGLE_DRIVE_FOLDER_ID) {
       cache[""] = this.env.GOOGLE_DRIVE_FOLDER_ID;
-      await this.env.SYNC_KV.put(FOLDERS_KEY, JSON.stringify(cache));
       return cache[""];
     }
     if (cache[""]) return cache[""];
@@ -118,7 +124,6 @@ export class DriveClient {
     const found = await this.findFolder(name, "root");
     const id = found ?? (await this.createFolder(name, "root"));
     cache[""] = id;
-    await this.env.SYNC_KV.put(FOLDERS_KEY, JSON.stringify(cache));
     return id;
   }
 
