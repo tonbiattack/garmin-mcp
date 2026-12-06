@@ -13,8 +13,14 @@ export interface SyncState {
   /** Activity ids already written, capped so the value stays small. */
   syncedActivityIds: string[];
   lastAttemptAt?: string;
+  /** Last run with no errors at all. */
   lastSuccessAt?: string;
+  /** Last run that wrote some files but had at least one failed item. */
+  lastPartialAt?: string;
   lastError?: string;
+  /** True after Google rejects the OAuth grant; cleared by reconnecting. */
+  authRequired?: boolean;
+  lastAuthErrorAt?: string;
   lastTrigger?: string;
   counts?: { days: number; activities: number; files: number };
 }
