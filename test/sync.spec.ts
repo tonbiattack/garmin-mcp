@@ -624,6 +624,9 @@ describe("Drive sync", () => {
     expect(result.status).toBe("ok");
     expect(drive.paths()).toContain(`Garmin/daily/${today}.md`);
     expect(drive.paths()).toContain("Garmin/latest-summary.md");
+    const latest = drive.fileAt("Garmin/latest-summary.md")!.content;
+    expect(latest).toContain("### Detail files");
+    expect(latest).toContain("complete");
     expect((await env.SYNC_KV.get<{ backfillDone: boolean }>("sync:state", "json"))?.backfillDone).toBe(false);
   });
 
@@ -676,20 +679,106 @@ describe("Drive sync", () => {
     expect(total).toBeLessThanOrEqual(5);
   });
 
-  it("orders unsynced activities ahead of recently synced ones", () => {
+  it("orders today and recent activities ahead of older unsynced ones", () => {
     const activities = [
-      { activityId: "recent", startTimeLocal: "2026-12-06 07:00:00" },
+      { activityId: "recent-synced", startTimeLocal: "2026-12-06 07:00:00" },
       { activityId: "old-unsynced", startTimeLocal: "2026-11-20 07:00:00" },
       { activityId: "new-unsynced", startTimeLocal: "2026-12-05 07:00:00" },
       { activityId: "older-unsynced", startTimeLocal: "2026-11-10 07:00:00" },
+      { activityId: "today-unsynced", startTimeLocal: "2026-12-06 18:00:00" },
     ];
-    const ordered = orderedCandidates(activities, ["recent"], "2026-12-04");
+    const ordered = orderedCandidates(activities, ["recent-synced"], {
+      today: "2026-12-06",
+      recentDays: 7,
+    });
     expect(ordered.map((activity) => activity.activityId)).toEqual([
+      "today-unsynced",
+      "new-unsynced",
       "older-unsynced",
       "old-unsynced",
-      "new-unsynced",
-      "recent",
+      "recent-synced",
     ]);
+  });
+
+  it("gives one old backfill a fairness turn and defers a failing activity", () => {
+    const activities = [
+      { activityId: "today", startTimeLocal: "2026-12-06 07:00:00" },
+      { activityId: "recent-a", startTimeLocal: "2026-12-05 07:00:00" },
+      { activityId: "recent-b", startTimeLocal: "2026-12-04 07:00:00" },
+      { activityId: "oldest", startTimeLocal: "2026-10-01 07:00:00" },
+      { activityId: "old", startTimeLocal: "2026-11-01 07:00:00" },
+    ];
+    const fair = orderedCandidates(activities, [], {
+      today: "2026-12-06",
+      recentDays: 7,
+      preferBackfill: true,
+    });
+    expect(fair[0]?.activityId).toBe("oldest");
+
+    const deferred = orderedCandidates(activities, [], {
+      today: "2026-12-06",
+      recentDays: 7,
+      deferId: "recent-a",
+    });
+    expect(deferred.map((activity) => activity.activityId)).toEqual([
+      "today",
+      "recent-b",
+      "recent-a",
+      "oldest",
+      "old",
+    ]);
+  });
+
+  it("classifies the JST date boundary without using UTC", () => {
+    const activities = [
+      { activityId: "late-jst", startTimeLocal: "2026-12-07 00:30:00" },
+      { activityId: "previous-day", startTimeLocal: "2026-12-06 23:30:00" },
+    ];
+    const ordered = orderedCandidates(activities, [], { today: "2026-12-07", recentDays: 7 });
+    expect(ordered.map((activity) => activity.activityId)).toEqual(["late-jst", "previous-day"]);
+  });
+
+  it("shows pending detail files in latest-summary without hiding the overview", () => {
+    const ctx: SyncContext = {
+      timeZone: "Asia/Tokyo",
+      syncedAt: "2026-12-06T13:00:00Z",
+      includeGps: false,
+      includeTimeline: false,
+    };
+    const activities = [
+      {
+        activityId: 123,
+        activityName: "Morning Run",
+        activityType: { typeKey: "running" },
+        startTimeLocal: "2026-12-06 07:30:00",
+        distance: 10_000,
+        duration: 3000,
+        averageHR: 150,
+      },
+      {
+        activityId: 456,
+        activityName: "Evening Run",
+        activityType: { typeKey: "running" },
+        startTimeLocal: "2026-12-05 18:00:00",
+        distance: 5000,
+        duration: 1800,
+        averageHR: 140,
+      },
+    ];
+    const markdown = renderLatestSummary([], activities, ctx, {
+      syncedIds: new Set(["123"]),
+      pending: 1,
+      total: 2,
+      pendingRecent: 1,
+      totalRecent: 2,
+      today: "complete",
+      backfillEvery: 4,
+    });
+    expect(markdown).toContain("Detail files");
+    expect(markdown).toContain("Morning Run");
+    expect(markdown).toContain("| 2026-12-06 | Morning Run | running | 10.00 km | 50:00 | 150 bpm | complete |");
+    expect(markdown).toContain("| 2026-12-05 | Evening Run | running | 5.00 km | 30:00 | 140 bpm | pending |");
+    expect(markdown).toContain("1 / 2");
   });
 
   it("keeps an activity unsynced when its FIT download fails, then retries it", async () => {
@@ -708,7 +797,11 @@ describe("Drive sync", () => {
     let state = await env.SYNC_KV.get<SyncState>("sync:state", "json");
     expect(state?.syncedActivityIds).toEqual([]);
     expect(state?.lastPartialAt).toBeTruthy();
+    expect(state?.lastIncompleteActivityId).toBe("123");
     expect(state?.lastSuccessAt).toBe("2026-12-05T00:00:00.000Z");
+    const latest = drive.fileAt("Garmin/latest-summary.md")!.content;
+    expect(latest).toContain("Older backfill");
+    expect(latest).toContain("| Older backfill | 0 / 1 | 1 |");
 
     failing.mockRestore();
     installFetchMock(drive);
@@ -716,6 +809,7 @@ describe("Drive sync", () => {
     expect(second.status).toBe("ok");
     state = await env.SYNC_KV.get<SyncState>("sync:state", "json");
     expect(state?.syncedActivityIds).toContain("123");
+    expect(state?.lastIncompleteActivityId).toBeUndefined();
     expect(state?.lastSuccessAt).toBeTruthy();
   });
 

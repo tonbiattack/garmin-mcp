@@ -29,6 +29,10 @@
     "SYNC_BACKFILL_DAYS": "90",
     "SYNC_MAX_DAYS_PER_RUN": "3",
     "SYNC_MAX_ACTIVITIES_PER_RUN": "1",
+    // Newest activities first. Every N runs one old backfill activity gets a
+    // fairness turn so history cannot be starved by new activities.
+    "SYNC_RECENT_DAYS": "7",
+    "SYNC_BACKFILL_EVERY": "4",
     "SYNC_SUMMARY_DAYS": "90",
     "SYNC_INCLUDE_GPS": "false",
     "SYNC_INCLUDE_TIMELINE": "false",
