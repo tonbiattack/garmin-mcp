@@ -108,7 +108,7 @@ Cloudflare ダッシュボード → Workers & Pages → KV → `garmin-mcp-sync
 
 - 通常日: 120〜150回
 - 新規フォルダ作成や backfill のある日: 数回増えるが、200回を大きく超えない
-- Google の再認証（7日ごと）や手動同期が重なる日: `google:tokens` が数回増える
+- Google の再認証や手動同期が重なる日: `google:tokens` が数回増える
 
 ## 6. 注意
 

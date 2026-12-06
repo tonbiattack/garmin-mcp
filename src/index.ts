@@ -12,6 +12,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { env } from "cloudflare:workers";
 import { SCOPE, handleAuthorize } from "./auth/authorize";
 import { SERVER_INFO, createServer } from "./mcp/server";
+import { publicPage } from "./public-pages";
 import { runSync } from "./sync/engine";
 import { handleSyncRoutes } from "./sync/routes";
 
@@ -31,6 +32,10 @@ const apiHandler = {
 const defaultHandler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
+    if (request.method === "GET") {
+      const page = publicPage(url.pathname);
+      if (page) return page;
+    }
     if (url.pathname === "/authorize") return handleAuthorize(request, env, ctx);
     if (url.pathname === "/sync" || url.pathname.startsWith("/sync/") || url.pathname.startsWith("/oauth/google/")) {
       return handleSyncRoutes(request, env, ctx);
