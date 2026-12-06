@@ -23,10 +23,12 @@ Google の `drive.file` スコープだけを使います。これは **この�
 
 1. [Google Cloud Console](https://console.cloud.google.com/) でプロジェクトを作成する。
 2. **API とサービス → ライブラリ** で **Google Drive API** を有効にする。
-3. **API とサービス → OAuth 同意画面** を設定する。
+3. **Google Auth Platform → ブランディング** を設定する。
    - User Type: **External**
    - アプリ名・サポートメール・デベロッパー連絡先を入力
-   - **テストユーザー** に自分の Google アカウントを追加
+   - ホームページ: `https://garmin-mcp.<あなたのサブドメイン>.workers.dev/home`
+   - プライバシー ポリシー: `https://garmin-mcp.<あなたのサブドメイン>.workers.dev/privacy`
+   - 承認済みドメイン: `garmin-mcp.<あなたのサブドメイン>.workers.dev`
    - スコープは `.../auth/drive.file` のみ
 4. **API とサービス → 認証情報 → 認証情報を作成 → OAuth クライアント ID** を選ぶ。
    - アプリケーションの種類: **ウェブ アプリケーション**
@@ -35,13 +37,20 @@ Google の `drive.file` スコープだけを使います。これは **この�
      - ローカル開発用: `http://localhost:8788/oauth/google/callback`
 5. クライアント ID とクライアント シークレットを控える。
 
-### 7 日で切れる問題（Testing のままの場合）
+### 7 日で切れる問題を避ける（本番公開）
 
 OAuth 同意画面が **Testing** のままだと、リフレッシュトークンは **7 日で失効** します（[Google の仕様](https://support.google.com/cloud/answer/15549945)）。
 
-- 継続利用するには、同意画面を **In production** に公開する。
-- `drive.file` は **非センシティブ** なスコープなので、基本的な OAuth アプリ確認だけで公開できます（[Drive API のスコープ](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)）。個人利用でも、公開後は「確認されていないアプリ」警告が出ることがあります。
-- Testing のまま使う場合は、7 日ごとに `/sync/setup` から再接続してください。
+**Testing のまま 7 日ごとに再接続する運用は不要です。** 次の一度だけの操作で **In production** に公開してください。
+
+1. 上の手順でホームページとプライバシー ポリシーを設定する（このリポジトリの Worker は `/home` と `/privacy` を公開しています）。
+2. **Google Auth Platform → 対象（Audience）** を開く。
+3. **アプリを公開** を押す。
+4. `/sync/setup` から Google Drive を再接続する。公開前に発行されたトークンは 7 日で切れるため、公開後に取得し直します。
+
+`drive.file` は **非センシティブ** なスコープなので、通常は Google の審査なしで公開できます（[Drive API のスコープ](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)）。公開後も、Google アカウントのパスワード変更、6 か月間未使用、利用者による取消などの場合は再認証が必要です。
+
+本番公開せず Testing のまま使う場合だけ、7 日ごとに `/sync/setup` から再接続してください。
 
 ## 2. Cloudflare に secrets を設定する
 
@@ -175,7 +184,7 @@ Garmin/
 |---|---|
 | `/sync/setup` が 403 | Access アプリに `/sync` と `/oauth/google` の public hostname を追加したか。`ACCESS_AUD` が一致しているか |
 | Google で `redirect_uri_mismatch` | OAuth クライアントのリダイレクト URI が `https://.../oauth/google/callback` と完全一致しているか |
-| `invalid_grant` / 7 日で止まる | 同意画面が Testing。`/sync/setup` に「reconnect required」が出たら再接続する。恒久対策は In production に公開 |
+| `invalid_grant` / 7 日で止まる | 同意画面が Testing。`/sync/setup` に「reconnect required」が出たら再接続する。恒久対策は In production に公開（`/home` と `/privacy` を設定） |
 | フォルダが見つからない | `GOOGLE_DRIVE_FOLDER_ID` はこのアプリが作成したフォルダか。削除した場合は自動再作成される |
 | 一部の日・活動が欠ける | レート制限や CPU 制限。次回の Cron が再試行する。`lastError` を確認 |
 | 同期が始まらない | `/sync` の `enabled` が true か。Google が connected か。Cron Trigger がデプロイされているか |
@@ -191,4 +200,5 @@ Garmin/
   - 無料枠で「7 日 / 3 活動」は 50 サブリクエスト上限で失敗し、「3 日 / 1 活動」で成功。
   - ChatGPT Plus（web）の Google Drive 連携から `latest-summary.md` を読み、ランニング・睡眠・HRV・週間距離の分析ができた。この検証で週次集計のバグが見つかり、修正済み。
 - ChatGPT の**スマホアプリ**からも、同じアカウントの Google Drive 連携で `Garmin` フォルダを参照し、最新ランニング・睡眠/HRV・週間距離を分析できることを確認しました（2026-12-01、実機）。
-- 同意画面は **Testing** のままです。リフレッシュトークンは 7 日で失効するため、継続利用には 7 日ごとの再接続、または本番公開が必要です。本番公開にはホームページ URL とプライバシーポリシー URL の設定が必要で、この環境では未設定です。
+- 2026-12-06 に、同意画面の本番公開用に `/home` と `/privacy` を追加しました。Google Auth Platform のブランディングにこの 2 つの URL を設定し、**対象 → アプリを公開** を実行すれば、7 日ごとの再接続は不要になります。
+- 本番公開後は、公開前に発行されたリフレッシュトークンが残っていると 7 日で切れるため、一度だけ `/sync/setup` から再接続してください。

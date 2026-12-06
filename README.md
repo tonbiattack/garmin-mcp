@@ -346,7 +346,7 @@ The Worker can copy Garmin data into a private Google Drive folder on an hourly 
 
 Setup (Google Cloud project, OAuth client, secrets, Access hostnames, enabling and revoking) is documented in [`docs/google-drive-sync.ja.md`](docs/google-drive-sync.ja.md). Once deployed, open `/sync/setup`, connect Google Drive, enable sync and run the first sync.
 
-If the Google OAuth consent screen stays in **Testing**, Google expires the refresh token after 7 days. Reconnect from `/sync/setup`, or publish the app in Google Auth Platform (which requires a homepage URL and a privacy-policy URL).
+If the Google OAuth consent screen stays in **Testing**, Google expires the refresh token after 7 days. Publish the app once in **Google Auth Platform → Audience → Publish app** to stop the 7-day expiry. The Worker publishes `/home` and `/privacy` for the required branding URLs; reconnect once after publishing so the long-lived refresh token is issued. `drive.file` is non-sensitive, so publishing normally does not require Google verification.
 
 The sync is designed for Workers Paid during the initial backfill: Workers Free has a 10 ms CPU limit and 50 subrequests per invocation, and FIT decoding can exceed both. A real Free-plan run with 7 days / 3 activities failed with `Too many subrequests by single Worker invocation`, so the shipped defaults are 3 days / 1 activity per run. Raise them after moving to Workers Paid.
 
