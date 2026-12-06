@@ -9,6 +9,9 @@ import { runSync } from "./engine";
 import { clearTokens, consumeState, createGoogleAuthUrl, driveRedirectUri, exchangeCode, googleConfigured, loadTokens, revokeGoogle } from "./google";
 import { loadState, saveState } from "./state";
 
+/** Warn when no run has completed without errors for this long. */
+const STALE_HOURS = 3;
+
 export async function handleSyncRoutes(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!isOwner(env, ctx)) {
     return page("Access required", "Sign in through Cloudflare Access to manage Drive sync.", 403);
@@ -54,6 +57,7 @@ export async function handleSyncRoutes(request: Request, env: Env, ctx: Executio
 
 async function status(env: Env): Promise<Response> {
   const state = await loadState(env);
+  const lastSuccessAgeHours = hoursSince(state.lastSuccessAt);
   return Response.json({
     googleConfigured: googleConfigured(env),
     googleConnected: Boolean(await loadTokens(env)),
@@ -61,6 +65,10 @@ async function status(env: Env): Promise<Response> {
     backfillDone: state.backfillDone,
     lastAttemptAt: state.lastAttemptAt,
     lastSuccessAt: state.lastSuccessAt,
+    lastSuccessAgeHours,
+    needsAttention: Boolean(
+      state.authRequired || (state.enabled && (lastSuccessAgeHours === null || lastSuccessAgeHours >= STALE_HOURS)),
+    ),
     lastPartialAt: state.lastPartialAt,
     lastError: state.lastError,
     authRequired: Boolean(state.authRequired),
@@ -79,6 +87,8 @@ async function setup(env: Env, url: URL): Promise<Response> {
   const connected = Boolean(await loadTokens(env));
   const configured = googleConfigured(env);
   const authRequired = Boolean(state.authRequired);
+  const lastSuccessAgeHours = hoursSince(state.lastSuccessAt);
+  const stale = state.enabled && (lastSuccessAgeHours === null || lastSuccessAgeHours >= STALE_HOURS);
   const justConnected = url.searchParams.get("connected") === "1";
   const last = state.lastSuccessAt ? `Last full success: ${escape(state.lastSuccessAt)}` : "No fully successful sync yet.";
   const partial = state.lastPartialAt ? `Last partial success: ${escape(state.lastPartialAt)}` : "No partial sync yet.";
@@ -90,8 +100,12 @@ async function setup(env: Env, url: URL): Promise<Response> {
       : `<p><a class=button href="/oauth/google/start">Connect Google Drive</a></p>`
     : `<p class=warn>Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET as Worker secrets first. See docs/google-drive-sync.ja.md.</p>`;
   const reconnect = authRequired
-    ? "<p class=warn>Google rejected the OAuth grant (the Testing refresh token expires after 7 days). Connect Google Drive again; scheduled sync is paused until then.</p>"
+    ? "<p class=warn>Google rejected the OAuth grant. The refresh token may have been revoked or expired. Connect Google Drive again; scheduled sync is paused until then.</p>"
     : "";
+  const staleWarning =
+    stale && !authRequired
+      ? `<p class=warn>No fully successful sync ${lastSuccessAgeHours === null ? "yet" : `for ${lastSuccessAgeHours} hours`}. Check the last error and the Drive connection.</p>`
+      : "";
 
   const controls = connected && !authRequired
     ? `<form method="post" action="/sync/run"><button>Run sync now</button></form>
@@ -104,6 +118,7 @@ async function setup(env: Env, url: URL): Promise<Response> {
     `<h1>Garmin → Google Drive</h1>
 ${justConnected ? "<p class=ok>Google Drive connected.</p>" : ""}
 ${reconnect}
+${staleWarning}
 ${connect}
 <p>Files are written to ${folder}. GPS and location names stay out unless <code>SYNC_INCLUDE_GPS</code> is true.</p>
 <dl>
@@ -198,6 +213,13 @@ ${body}
 </html>`,
     { status: statusCode, headers: { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY" } },
   );
+}
+
+function hoursSince(iso: string | undefined): number | null {
+  if (!iso) return null;
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then)) return null;
+  return Math.max(0, Math.floor((Date.now() - then) / 3_600_000));
 }
 
 function escape(value: string): string {

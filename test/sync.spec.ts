@@ -763,4 +763,21 @@ describe("sync routes", () => {
     expect(allowed.status).toBe(200);
     expect(await allowed.json()).toMatchObject({ enabled: false, googleConfigured: false });
   });
+
+  it("flags a stale full success as needing attention", async () => {
+    await seedState();
+    const state = await env.SYNC_KV.get<SyncState>("sync:state", "json");
+    const fourHoursAgo = new Date(Date.now() - 4 * 3_600_000).toISOString();
+    await env.SYNC_KV.put("sync:state", JSON.stringify({ ...state, lastSuccessAt: fourHoursAgo }));
+
+    const response = await worker.fetch(
+      new Request(`${BASE}/sync`) as Request<unknown, IncomingRequestCfProperties>,
+      env,
+      contextWithAccess(createExecutionContext()),
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { needsAttention: boolean; lastSuccessAgeHours: number };
+    expect(body.needsAttention).toBe(true);
+    expect(body.lastSuccessAgeHours).toBeGreaterThanOrEqual(3);
+  });
 });
