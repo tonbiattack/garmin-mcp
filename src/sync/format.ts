@@ -35,6 +35,20 @@ export interface ActivityData {
   fit: DecodedFitFile | null;
 }
 
+/** Whether an activity still needs its FIT-based detail files. */
+export interface DetailStatus {
+  syncedIds: ReadonlySet<string>;
+  /** Activities in the fetched activity window whose detail files are not complete. */
+  pending: number;
+  total: number;
+  /** Activities in the last 7 days whose detail files are not complete. */
+  pendingRecent: number;
+  totalRecent: number;
+  today: "complete" | "pending" | "none";
+  /** How many runs between fairness turns for old backfill. */
+  backfillEvery: number;
+}
+
 export function renderReadme(ctx: SyncContext): string {
   return `# Garmin data
 
@@ -384,7 +398,12 @@ export function renderSplitsCsv(fit: DecodedFitFile | null): string {
   return `${[header, ...rows].join("\n")}\n`;
 }
 
-export function renderLatestSummary(days: DailyData[], activities: Row[], ctx: SyncContext): string {
+export function renderLatestSummary(
+  days: DailyData[],
+  activities: Row[],
+  ctx: SyncContext,
+  details?: DetailStatus,
+): string {
   const dayRows = days.map((day) => {
     const summary = day.summary ?? {};
     const sleep = day.sleep ?? {};
@@ -402,7 +421,8 @@ export function renderLatestSummary(days: DailyData[], activities: Row[], ctx: S
   });
   const activityRows = activities.slice(0, 10).map((activity) => {
     const summary = (activity.summaryDTO as Row | undefined) ?? activity;
-    return [
+    const id = text(summary.activityId ?? activity.activityId);
+    const row: (string | number)[] = [
       activityDate(activity),
       text(summary.activityName ?? activity.activityName),
       activityType(activity),
@@ -410,7 +430,28 @@ export function renderLatestSummary(days: DailyData[], activities: Row[], ctx: S
       duration(summary.duration),
       bpm(summary.averageHR),
     ];
+    if (details) row.push(details.syncedIds.has(id) ? "complete" : "pending");
+    return row;
   });
+  const detailRows = details
+    ? [
+        [
+          "Recent 7 days",
+          `${details.totalRecent - details.pendingRecent} / ${details.totalRecent}`,
+          `${details.pendingRecent}`,
+        ],
+        [
+          "Older backfill",
+          `${details.total - details.totalRecent - (details.pending - details.pendingRecent)} / ${details.total - details.totalRecent}`,
+          `${details.pending - details.pendingRecent}`,
+        ],
+        [
+          "Today",
+          details.today === "none" ? "no activities" : details.today,
+          details.today === "pending" ? "1+" : "0",
+        ],
+      ]
+    : [];
   const latest = days.at(-1);
   const hrv = (latest?.hrv?.hrvSummary as Row | undefined) ?? {};
   const weekStart = latest ? isoWeekStart(latest.date) : undefined;
@@ -422,6 +463,16 @@ export function renderLatestSummary(days: DailyData[], activities: Row[], ctx: S
     : [];
   const weekDistance = weekActivities.reduce((total, activity) => total + (typeof activity.distance === "number" ? activity.distance : 0), 0);
   const weekSeconds = weekActivities.reduce((total, activity) => total + (typeof activity.duration === "number" ? activity.duration : 0), 0);
+  const activityHeaders = ["Date", "Activity", "Type", "Distance", "Duration", "Avg HR"];
+  if (details) activityHeaders.push("Details");
+  const detailSection = details
+    ? `### Detail files
+
+${mdTable(["Scope", "Complete", "Pending"], detailRows)}
+
+\`complete\` means the overview plus the FIT details, laps and splits were written. \`pending\` means at least those detail files are still missing. Pending details are retried newest first; the oldest pending backfill gets one fairness turn every ${details.backfillEvery} runs. This summary can therefore be newer than a pending activity's detail files.
+`
+    : "";
 
   return `${frontMatter(days.at(-1)?.date ?? "latest", ctx)}
 # Latest summary
@@ -445,9 +496,9 @@ ${days.length ? mdTable(["Date", "Steps", "Distance", "Resting HR", "Stress", "B
 
 ## Recent activities
 
-${activityRows.length ? mdTable(["Date", "Activity", "Type", "Distance", "Duration", "Avg HR"], activityRows) : "_No activities in the last 7 days._"}
+${activityRows.length ? mdTable(activityHeaders, activityRows) : "_No activities in the last 7 days._"}
 
-Synced ${ctx.syncedAt} (${ctx.timeZone}). Full data is in \`daily/\`, \`activities/\`, \`weekly/\` and \`monthly/\`.
+${detailSection}Synced ${ctx.syncedAt} (${ctx.timeZone}). Full data is in \`daily/\`, \`activities/\`, \`weekly/\` and \`monthly/\`.
 `;
 }
 

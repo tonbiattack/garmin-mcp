@@ -12,6 +12,10 @@ export interface SyncState {
   dailyCursor?: string;
   /** Activity ids already written, capped so the value stays small. */
   syncedActivityIds: string[];
+  /** Activity attempts since the oldest unsynced backfill was processed. */
+  activityRunsSinceBackfill?: number;
+  /** Last activity whose overview was written but whose FIT did not complete. */
+  lastIncompleteActivityId?: string;
   lastAttemptAt?: string;
   /** Last run with no errors at all. */
   lastSuccessAt?: string;

@@ -179,6 +179,8 @@ Set in `wrangler.jsonc`, under `vars`. They are not secret.
 | `SYNC_BACKFILL_DAYS` | `90` | Days of history the first Drive sync walks back through. |
 | `SYNC_MAX_DAYS_PER_RUN` | `3` | Daily files per invocation, to stay inside Workers CPU and subrequest limits. |
 | `SYNC_MAX_ACTIVITIES_PER_RUN` | `1` | Activities (and FIT decodes) per invocation. |
+| `SYNC_RECENT_DAYS` | `7` | Days, including today, treated as the recent window. Today and this window are processed before older backfill. |
+| `SYNC_BACKFILL_EVERY` | `4` | Give the oldest unsynced backfill one fairness turn every N activity runs. |
 | `SYNC_SUMMARY_DAYS` | `90` | Activity window for the weekly and monthly summaries. |
 | `SYNC_INCLUDE_GPS` | `false` | Keep GPS coordinates and location names in the Drive output. |
 | `SYNC_INCLUDE_TIMELINE` | `false` | Include the FIT record timeline (sampled every 60 s) in the details JSON. |
@@ -341,7 +343,7 @@ The Worker can copy Garmin data into a private Google Drive folder on an hourly 
 - **Permission:** the `drive.file` scope only. The Worker can see and write files it created itself; it cannot read the rest of your Drive. It creates a private `Garmin` folder in My Drive on the first run.
 - **Files:** `latest-summary.md`, `daily/YYYY-MM-DD.md`, `activities/YYYY-MM-DD_<id>.md`, `activities/details/<id>.json`, `activities/splits/<id>.csv`, `weekly/YYYY-Www.md`, `monthly/YYYY-MM.md`.
 - **Privacy:** GPS coordinates and location names are excluded unless `SYNC_INCLUDE_GPS=true`; the FIT record timeline is excluded unless `SYNC_INCLUDE_TIMELINE=true`.
-- **Idempotent:** file names are deterministic, so a re-run updates the same files instead of duplicating them. A 90-day backfill starts at today and walks backwards, so recent data is available after the first run; the rest is spread over several hourly runs.
+- **Idempotent:** file names are deterministic, so a re-run updates the same files instead of duplicating them. A 90-day backfill starts at today and walks backwards, so recent data is available after the first run; the rest is spread over several hourly runs. Activities are processed today → recent → older backfill, with one fairness turn for the oldest pending backfill every `SYNC_BACKFILL_EVERY` runs; `latest-summary.md` marks missing FIT detail files as `pending`.
 - **Owner-only:** `/sync`, `/sync/setup` and `/oauth/google/*` fail closed with 403 unless Cloudflare Access authenticates you for this application.
 
 Setup (Google Cloud project, OAuth client, secrets, Access hostnames, enabling and revoking) is documented in [`docs/google-drive-sync.ja.md`](docs/google-drive-sync.ja.md). Once deployed, open `/sync/setup`, connect Google Drive, enable sync and run the first sync.

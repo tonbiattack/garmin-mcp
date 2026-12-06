@@ -21,6 +21,7 @@ import {
   renderSplitsCsv,
   type ActivityData,
   type DailyData,
+  type DetailStatus,
   type SyncContext,
 } from "./format";
 import { GoogleAuthError, googleConfigured, loadTokens } from "./google";
@@ -44,24 +45,67 @@ export interface RunOptions {
 
 const MAX_ACTIVITY_IDS = 1_000;
 
+export interface ActivityOrderOptions {
+  /** Today's date in the configured time zone (YYYY-MM-DD). */
+  today: string;
+  /** Days, including today, treated as the recent window. */
+  recentDays: number;
+  /** Give the oldest unsynced backfill one turn before recent work. */
+  preferBackfill?: boolean;
+  /** A failed activity to try after other candidates at the same priority. */
+  deferId?: string;
+}
+
 /**
- * Unsynced activities first, oldest first, then recently synced activities.
- * The single activity slot must not be consumed by the same recent activities
- * every run while an older unsynced one waits behind them.
+ * Newest first, with a bounded fairness turn for old backfill.
+ *
+ * Order: today, the recent window (newest first), older backfill (oldest
+ * first), then recently synced activities. `preferBackfill` moves the oldest
+ * unsynced backfill to the front for one run, so a stream of new activities
+ * cannot starve history. `deferId` puts a repeatedly failing activity after
+ * its peers without ever dropping it.
  */
-export function orderedCandidates(activities: Row[], syncedIds: string[], recentCutoff: string): Row[] {
+export function orderedCandidates(
+  activities: Row[],
+  syncedIds: string[],
+  options: ActivityOrderOptions,
+): Row[] {
   const synced = new Set(syncedIds);
-  const unsynced = activities
-    .filter((activity) => {
-      const id = activityId(activity);
-      return Boolean(id && !synced.has(id));
-    })
-    .sort((left, right) => activityDate(left).localeCompare(activityDate(right)));
-  const recentlySynced = activities.filter((activity) => {
+  const today = options.today;
+  const recentDays = Math.max(1, Math.floor(options.recentDays));
+  const recentCutoff = addDays(today, -(recentDays - 1));
+  const defer = options.deferId;
+  const unsynced = activities.filter((activity) => {
     const id = activityId(activity);
-    return Boolean(id && synced.has(id) && activityDate(activity) >= recentCutoff);
+    return Boolean(id && !synced.has(id));
   });
-  return [...unsynced, ...recentlySynced];
+  const sortNewestFirst = (items: Row[]) =>
+    items.sort((left, right) => {
+      const deferred = Number(activityId(left) === defer) - Number(activityId(right) === defer);
+      return deferred || activityDate(right).localeCompare(activityDate(left));
+    });
+  const sortOldestFirst = (items: Row[]) =>
+    items.sort((left, right) => {
+      const deferred = Number(activityId(left) === defer) - Number(activityId(right) === defer);
+      return deferred || activityDate(left).localeCompare(activityDate(right));
+    });
+
+  const todayItems = sortNewestFirst(unsynced.filter((activity) => activityDate(activity) === today));
+  const recentItems = sortNewestFirst(
+    unsynced.filter((activity) => activityDate(activity) >= recentCutoff && activityDate(activity) < today),
+  );
+  const backfillItems = sortOldestFirst(unsynced.filter((activity) => activityDate(activity) < recentCutoff));
+  const recentlySynced = sortNewestFirst(
+    activities.filter((activity) => {
+      const id = activityId(activity);
+      return Boolean(id && synced.has(id) && activityDate(activity) >= recentCutoff);
+    }),
+  );
+
+  if (options.preferBackfill && backfillItems.length > 0) {
+    return [...backfillItems, ...todayItems, ...recentItems, ...recentlySynced];
+  }
+  return [...todayItems, ...recentItems, ...backfillItems, ...recentlySynced];
 }
 
 export async function runSync(env: Env, options: RunOptions): Promise<SyncResult> {
@@ -159,28 +203,85 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
       week: activityTotals(allActivities.map(totalsRow), "week"),
       month: activityTotals(allActivities.map(totalsRow), "month"),
     };
-    const recentCutoff = addDays(todayDate, -2);
-    const candidates = orderedCandidates(allActivities, state.syncedActivityIds, recentCutoff);
+    const recentDays = Math.max(1, integer(env.SYNC_RECENT_DAYS, 7));
+    const backfillEvery = Math.max(1, integer(env.SYNC_BACKFILL_EVERY, 4));
+    const recentCutoff = addDays(todayDate, -(recentDays - 1));
+    const syncedSet = new Set(state.syncedActivityIds);
+    const withId = allActivities.filter((activity) => Boolean(activityId(activity)));
+    const recentActivityRows = withId.filter((activity) => activityDate(activity) >= addDays(todayDate, -6));
+    const pendingRecent = recentActivityRows.filter((activity) => !syncedSet.has(activityId(activity)!)).length;
+    const pending = withId.filter((activity) => !syncedSet.has(activityId(activity)!)).length;
+    const todayActivities = withId.filter((activity) => activityDate(activity) === todayDate);
+    const todayDetail: DetailStatus["today"] =
+      todayActivities.length === 0
+        ? "none"
+        : todayActivities.every((activity) => syncedSet.has(activityId(activity)!))
+          ? "complete"
+          : "pending";
+    const detailStatus: DetailStatus = {
+      syncedIds: syncedSet,
+      pending,
+      total: withId.length,
+      pendingRecent,
+      totalRecent: recentActivityRows.length,
+      today: todayDetail,
+      backfillEvery,
+    };
+    const unsyncedBackfill = withId.some(
+      (activity) => !syncedSet.has(activityId(activity)!) && activityDate(activity) < recentCutoff,
+    );
+    const attempts = state.activityRunsSinceBackfill ?? 0;
+    const preferBackfill = unsyncedBackfill && attempts >= backfillEvery - 1;
+    const candidates = orderedCandidates(allActivities, state.syncedActivityIds, {
+      today: todayDate,
+      recentDays,
+      preferBackfill,
+      deferId: state.lastIncompleteActivityId,
+    });
 
     const weeks = new Set<string>([isoWeek(isoWeekStart(todayDate))]);
     const months = new Set<string>([todayDate.slice(0, 7)]);
     for (const activity of candidates.slice(0, maxActivities)) {
       const id = activityId(activity);
       if (!id) continue;
+      const isBackfill = activityDate(activity) < recentCutoff;
+      let complete = false;
       try {
-        const complete = await syncActivity(garmin, drive, activity, ctx, errors);
+        complete = await syncActivity(garmin, drive, activity, ctx, errors);
         activities++;
         files += 3;
-        if (complete) {
-          state.syncedActivityIds = [id, ...state.syncedActivityIds.filter((value) => value !== id)].slice(0, MAX_ACTIVITY_IDS);
-        }
         weeks.add(isoWeek(isoWeekStart(activityDate(activity))));
         months.add(activityDate(activity).slice(0, 7));
       } catch (error) {
+        if (isAuthError(error)) throw error;
         errors.push(`activity ${id}: ${message(error)}`);
+      }
+      if (isBackfill) {
+        state.activityRunsSinceBackfill = 0;
+      } else {
+        state.activityRunsSinceBackfill = unsyncedBackfill ? (state.activityRunsSinceBackfill ?? 0) + 1 : 0;
+      }
+      if (complete) {
+        state.syncedActivityIds = [id, ...state.syncedActivityIds.filter((value) => value !== id)].slice(0, MAX_ACTIVITY_IDS);
+        if (state.lastIncompleteActivityId === id) state.lastIncompleteActivityId = undefined;
+      } else {
+        state.lastIncompleteActivityId = id;
       }
     }
     if (activities > 0) await saveState(env, state);
+
+    const updatedSynced = new Set(state.syncedActivityIds);
+    detailStatus.syncedIds = updatedSynced;
+    detailStatus.pending = withId.filter((activity) => !updatedSynced.has(activityId(activity)!)).length;
+    detailStatus.pendingRecent = recentActivityRows.filter(
+      (activity) => !updatedSynced.has(activityId(activity)!),
+    ).length;
+    detailStatus.today =
+      todayActivities.length === 0
+        ? "none"
+        : todayActivities.every((activity) => updatedSynced.has(activityId(activity)!))
+          ? "complete"
+          : "pending";
 
     for (const week of weeks) {
       const rows = totals.week.filter((row) => isoWeek(String(row.weekStarting ?? "")) === week);
@@ -204,7 +305,7 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
       const recentDays = dailyData
         .filter((day) => day.date >= addDays(todayDate, -6))
         .sort((left, right) => left.date.localeCompare(right.date));
-      await drive.upload("latest-summary.md", renderLatestSummary(recentDays, recent, ctx), "text/markdown");
+      await drive.upload("latest-summary.md", renderLatestSummary(recentDays, recent, ctx, detailStatus), "text/markdown");
       files++;
     }
     await drive.upload("README.md", renderReadme(ctx), "text/markdown");
