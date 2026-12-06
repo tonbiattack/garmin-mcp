@@ -180,13 +180,29 @@ Garmin/
 - FIT の取得に失敗した活動は「同期済み」にせず、未同期として次回優先的に再試行します。ファイルは活動IDで冪等なので重複しません。
 - 未同期の活動は、直近2日の同期済み活動より先に、古い順で処理します。1回の上限が1件でも未同期IDが飢餓状態になりません。
 
+## 9.2 OAuth の公開状態（Testing / In production）
+
+Google Auth Platform の「対象」には **Testing** と **In production** があります。Testing では、外部ユーザーの refresh token が **7日で失効**します。個人利用でもこの制限を避けるには、アプリを In production に公開します。
+
+- 使用スコープは `https://www.googleapis.com/auth/drive.file` のみです。これはアプリが作成・選択したファイルだけにアクセスする **非機密スコープ** で、Google の審査（verification）は通常不要です。
+- 公開には、OAuth ブランディングの「アプリのホームページ」と「プライバシーポリシー」の URL が必要です。この Worker は `/home` と `/privacy` を提供します。
+- 2026-12-06 に `Garmin MCP` を In production に公開し、公開ステータスが「本番環境」になったこと、公開後に再接続して手動同期が成功することを実環境で確認しました。
+- **7日経過後の実測は未完了です。** 2026-12-13 以降に定期同期が成功しているかを確認してください。7日失効が再発した場合は、次回の Cron が `authRequired: true` にし、`/sync/setup` に再接続バナーが出ます。
+- Testing に戻すと7日制限が再発します。公開後も、Google アカウントのパスワード変更、6か月間未使用、ユーザーによる取り消しでは refresh token が失効します。
+
+認証停止の検知:
+
+- `/sync` の JSON に `authRequired`、`lastSuccessAgeHours`、`needsAttention` があります。`needsAttention` は認証エラー、または全件成功が3時間以上ない場合に `true` です。
+- `/sync/setup` は、認証エラー時に再接続バナーを、全件成功が3時間以上ない場合に警告を表示します。
+- メールや Push の外部通知は実装していません。所有者が `/sync/setup` を開いて確認する運用です。通知が必要な場合は、Cloudflare のアラートや外部 Webhook を別途設定してください。
+
 ## 10. トラブルシューティング
 
 | 症状 | 確認すること |
 |---|---|
 | `/sync/setup` が 403 | Access アプリに `/sync` と `/oauth/google` の public hostname を追加したか。`ACCESS_AUD` が一致しているか |
 | Google で `redirect_uri_mismatch` | OAuth クライアントのリダイレクト URI が `https://.../oauth/google/callback` と完全一致しているか |
-| `invalid_grant` / 7 日で止まる | 同意画面が Testing。`/sync/setup` に「reconnect required」が出たら再接続する。恒久対策は In production に公開（`/home` と `/privacy` を設定） |
+| `invalid_grant` / 同期が止まる | `/sync` の `authRequired` と `lastError` を確認。`/sync/setup` から再接続する。Testing のままなら7日で失効するため、In production に公開する（`/home` と `/privacy` を設定） |
 | フォルダが見つからない | `GOOGLE_DRIVE_FOLDER_ID` はこのアプリが作成したフォルダか。削除した場合は自動再作成される |
 | 一部の日・活動が欠ける | レート制限や CPU 制限。次回の Cron が再試行する。`lastError` を確認 |
 | 同期が始まらない | `/sync` の `enabled` が true か。Google が connected か。Cron Trigger がデプロイされているか |
