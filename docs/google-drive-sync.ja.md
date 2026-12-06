@@ -52,6 +52,8 @@ OAuth 同意画面が **Testing** のままだと、リフレッシュトーク�
 
 本番公開せず Testing のまま使う場合だけ、7 日ごとに `/sync/setup` から再接続してください。
 
+`Disconnect Google Drive` はトークンだけでなく同期状態もリセットするため、再接続後はバックフィルが最初から再開します。Drive 上のファイルは冪等に更新されるので、重複は作りません。
+
 ## 2. Cloudflare に secrets を設定する
 
 ```bash
