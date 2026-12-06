@@ -4,7 +4,8 @@ import { zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src";
 import type { DecodedFitFile } from "../src/garmin/fit";
-import { runSync } from "../src/sync/engine";
+import { runSync, orderedCandidates } from "../src/sync/engine";
+import type { SyncState } from "../src/sync/state";
 import {
   type ActivityData,
   type SyncContext,
@@ -114,7 +115,10 @@ function unquote(value: string): string {
   return value.replace(/\\'/g, "'").replace(/\\\\/g, "\\");
 }
 
-function installFetchMock(drive: FakeDrive) {
+function installFetchMock(
+  drive: FakeDrive,
+  options: { googleTokenError?: boolean; fitError?: boolean } = {},
+) {
   const realFetch = globalThis.fetch;
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -217,11 +221,18 @@ function installFetchMock(drive: FakeDrive) {
         });
       }
       if (url.pathname === "/download-service/files/activity/123") {
+        if (options.fitError) return new Response("fit unavailable", { status: 500 });
         return new Response(zipSync({ "123_ACTIVITY.fit": fitActivity() }));
       }
       return new Response("not mocked", { status: 404 });
     }
     if (url.hostname === "oauth2.googleapis.com") {
+      if (options.googleTokenError) {
+        return new Response(JSON.stringify({ error: "invalid_grant" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }
       return Response.json({ access_token: "google-access", expires_in: 3600, token_type: "Bearer" });
     }
     if (url.hostname === "www.googleapis.com") return drive.handle(url, init);
@@ -661,8 +672,74 @@ describe("Drive sync", () => {
     // Start, daily checkpoint, activity checkpoint, final.
     expect(counted.puts.get("sync:state") ?? 0).toBeLessThanOrEqual(4);
     const total = [...counted.puts.values()].reduce((sum, count) => sum + count, 0);
-    // state 4 + lock 1; token cache stays untouched while it is fresh.
-    expect(total).toBe(5);
+    // state 3-4 (start, daily checkpoint, optional activity checkpoint, final) + lock 1.
+    expect(total).toBeLessThanOrEqual(5);
+  });
+
+  it("orders unsynced activities ahead of recently synced ones", () => {
+    const activities = [
+      { activityId: "recent", startTimeLocal: "2026-12-06 07:00:00" },
+      { activityId: "old-unsynced", startTimeLocal: "2026-11-20 07:00:00" },
+      { activityId: "new-unsynced", startTimeLocal: "2026-12-05 07:00:00" },
+      { activityId: "older-unsynced", startTimeLocal: "2026-11-10 07:00:00" },
+    ];
+    const ordered = orderedCandidates(activities, ["recent"], "2026-12-04");
+    expect(ordered.map((activity) => activity.activityId)).toEqual([
+      "older-unsynced",
+      "old-unsynced",
+      "new-unsynced",
+      "recent",
+    ]);
+  });
+
+  it("keeps an activity unsynced when its FIT download fails, then retries it", async () => {
+    await seedState();
+    const seeded = await env.SYNC_KV.get<SyncState>("sync:state", "json");
+    await env.SYNC_KV.put(
+      "sync:state",
+      JSON.stringify({ ...seeded, lastSuccessAt: "2026-12-05T00:00:00.000Z" }),
+    );
+    const drive = new FakeDrive();
+    const failing = installFetchMock(drive, { fitError: true });
+
+    const first = await runSync(syncEnv(), { trigger: "test" });
+    expect(first.status).toBe("partial");
+    expect(first.errors?.some((error) => error.includes("FIT"))).toBe(true);
+    let state = await env.SYNC_KV.get<SyncState>("sync:state", "json");
+    expect(state?.syncedActivityIds).toEqual([]);
+    expect(state?.lastPartialAt).toBeTruthy();
+    expect(state?.lastSuccessAt).toBe("2026-12-05T00:00:00.000Z");
+
+    failing.mockRestore();
+    installFetchMock(drive);
+    const second = await runSync(syncEnv(), { trigger: "test" });
+    expect(second.status).toBe("ok");
+    state = await env.SYNC_KV.get<SyncState>("sync:state", "json");
+    expect(state?.syncedActivityIds).toContain("123");
+    expect(state?.lastSuccessAt).toBeTruthy();
+  });
+
+  it("stops after a rejected Google grant and asks for a reconnect", async () => {
+    await seedState();
+    const seeded = await env.SYNC_KV.get<SyncState>("sync:state", "json");
+    await env.SYNC_KV.put(
+      "sync:state",
+      JSON.stringify({ ...seeded, lastSuccessAt: "2026-12-05T00:00:00.000Z" }),
+    );
+    await env.SYNC_KV.put("google:tokens", JSON.stringify({ refreshToken: "refresh" }));
+    const drive = new FakeDrive();
+    installFetchMock(drive, { googleTokenError: true });
+
+    const first = await runSync(syncEnv(), { trigger: "test" });
+    expect(first.status).toBe("error");
+    const state = await env.SYNC_KV.get<SyncState>("sync:state", "json");
+    expect(state?.authRequired).toBe(true);
+    expect(state?.lastError).toContain("Google rejected the OAuth grant");
+    expect(state?.lastSuccessAt).toBe("2026-12-05T00:00:00.000Z");
+
+    const second = await runSync(syncEnv(), { trigger: "test" });
+    expect(second.status).toBe("skipped");
+    expect(second.reason).toContain("reconnect");
   });
 
   it("does nothing while sync is disabled", async () => {

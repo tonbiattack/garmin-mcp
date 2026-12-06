@@ -151,13 +151,31 @@ Garmin/
 - Google Drive の索引反映には遅延があります。同期直後のファイルが見えない場合は、少し待つか、ファイルへのリンクを直接貼ってください。
 - 生成ファイルは Markdown / JSON / CSV です。ChatGPT が読めない形式だった場合は、Google Docs 変換を検討してください（未実装）。
 
+## 9.1 同期状態と失敗時の扱い
+
+`/sync` の JSON と `/sync/setup` で状態を確認できます。
+
+| フィールド | 意味 |
+| --- | --- |
+| `lastAttemptAt` | 最後に同期を試みた時刻（失敗・スキップを除く実行開始時刻） |
+| `lastSuccessAt` | **全件成功**した最後の時刻。部分成功では更新しない |
+| `lastPartialAt` | 一部の項目だけ失敗した最後の時刻 |
+| `lastError` | 最後のエラー。部分成功の場合は失敗した項目の先頭 |
+| `authRequired` | Google が OAuth grant を拒否した状態。再接続するまで Cron はスキップ |
+| `lastAuthErrorAt` | 認証エラーを記録した時刻 |
+
+- `authRequired: true` のときは `/sync/setup` に再接続ボタンが出ます。再接続するまで定期同期は実行しません（毎時の無駄な失敗を避けるため）。
+- 部分成功（`status: "partial"`）では `lastSuccessAt` を更新せず、`lastPartialAt` と `lastError` を残します。失敗した日・活動は次回再試行します。
+- FIT の取得に失敗した活動は「同期済み」にせず、未同期として次回優先的に再試行します。ファイルは活動IDで冪等なので重複しません。
+- 未同期の活動は、直近2日の同期済み活動より先に、古い順で処理します。1回の上限が1件でも未同期IDが飢餓状態になりません。
+
 ## 10. トラブルシューティング
 
 | 症状 | 確認すること |
 |---|---|
 | `/sync/setup` が 403 | Access アプリに `/sync` と `/oauth/google` の public hostname を追加したか。`ACCESS_AUD` が一致しているか |
 | Google で `redirect_uri_mismatch` | OAuth クライアントのリダイレクト URI が `https://.../oauth/google/callback` と完全一致しているか |
-| `invalid_grant` / 7 日で止まる | 同意画面が Testing。In production に公開するか、再接続する |
+| `invalid_grant` / 7 日で止まる | 同意画面が Testing。`/sync/setup` に「reconnect required」が出たら再接続する。恒久対策は In production に公開 |
 | フォルダが見つからない | `GOOGLE_DRIVE_FOLDER_ID` はこのアプリが作成したフォルダか。削除した場合は自動再作成される |
 | 一部の日・活動が欠ける | レート制限や CPU 制限。次回の Cron が再試行する。`lastError` を確認 |
 | 同期が始まらない | `/sync` の `enabled` が true か。Google が connected か。Cron Trigger がデプロイされているか |

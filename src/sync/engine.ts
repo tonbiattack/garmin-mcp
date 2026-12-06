@@ -7,7 +7,7 @@ import { GarminClient } from "../garmin/client";
 import { addDays, today } from "../garmin/dates";
 import { decodeFit, unzipActivity } from "../garmin/fit";
 import { activityTotals } from "../mcp/summaries";
-import { DriveClient } from "./drive";
+import { DriveClient, DriveError } from "./drive";
 import {
   activityDate,
   isoWeek,
@@ -23,14 +23,14 @@ import {
   type DailyData,
   type SyncContext,
 } from "./format";
-import { googleConfigured, loadTokens } from "./google";
+import { GoogleAuthError, googleConfigured, loadTokens } from "./google";
 import { readCurrentHrZones } from "./hr-settings";
 import { acquireLock, loadState, releaseLock, saveState, type SyncState } from "./state";
 
 type Row = Record<string, unknown>;
 
 export interface SyncResult {
-  status: "ok" | "skipped" | "error";
+  status: "ok" | "partial" | "skipped" | "error";
   reason?: string;
   days?: number;
   activities?: number;
@@ -44,9 +44,32 @@ export interface RunOptions {
 
 const MAX_ACTIVITY_IDS = 1_000;
 
+/**
+ * Unsynced activities first, oldest first, then recently synced activities.
+ * The single activity slot must not be consumed by the same recent activities
+ * every run while an older unsynced one waits behind them.
+ */
+export function orderedCandidates(activities: Row[], syncedIds: string[], recentCutoff: string): Row[] {
+  const synced = new Set(syncedIds);
+  const unsynced = activities
+    .filter((activity) => {
+      const id = activityId(activity);
+      return Boolean(id && !synced.has(id));
+    })
+    .sort((left, right) => activityDate(left).localeCompare(activityDate(right)));
+  const recentlySynced = activities.filter((activity) => {
+    const id = activityId(activity);
+    return Boolean(id && synced.has(id) && activityDate(activity) >= recentCutoff);
+  });
+  return [...unsynced, ...recentlySynced];
+}
+
 export async function runSync(env: Env, options: RunOptions): Promise<SyncResult> {
   const state = await loadState(env);
   if (!state.enabled) return { status: "skipped", reason: "sync is disabled" };
+  if (state.authRequired) {
+    return { status: "skipped", reason: "Google Drive reconnect required. Open /sync/setup and connect again." };
+  }
   if (!googleConfigured(env) || !(await loadTokens(env))) {
     return { status: "error", reason: "Google Drive is not configured or connected. Open /sync/setup." };
   }
@@ -136,12 +159,8 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
       week: activityTotals(allActivities.map(totalsRow), "week"),
       month: activityTotals(allActivities.map(totalsRow), "month"),
     };
-    const synced = new Set(state.syncedActivityIds);
     const recentCutoff = addDays(todayDate, -2);
-    const candidates = allActivities.filter((activity) => {
-      const id = activityId(activity);
-      return id && (!synced.has(id) || activityDate(activity) >= recentCutoff);
-    });
+    const candidates = orderedCandidates(allActivities, state.syncedActivityIds, recentCutoff);
 
     const weeks = new Set<string>([isoWeek(isoWeekStart(todayDate))]);
     const months = new Set<string>([todayDate.slice(0, 7)]);
@@ -149,10 +168,12 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
       const id = activityId(activity);
       if (!id) continue;
       try {
-        await syncActivity(garmin, drive, activity, ctx, errors);
+        const complete = await syncActivity(garmin, drive, activity, ctx, errors);
         activities++;
         files += 3;
-        state.syncedActivityIds = [id, ...state.syncedActivityIds.filter((value) => value !== id)].slice(0, MAX_ACTIVITY_IDS);
+        if (complete) {
+          state.syncedActivityIds = [id, ...state.syncedActivityIds.filter((value) => value !== id)].slice(0, MAX_ACTIVITY_IDS);
+        }
         weeks.add(isoWeek(isoWeekStart(activityDate(activity))));
         months.add(activityDate(activity).slice(0, 7));
       } catch (error) {
@@ -189,24 +210,38 @@ export async function runSync(env: Env, options: RunOptions): Promise<SyncResult
     await drive.upload("README.md", renderReadme(ctx), "text/markdown");
     files++;
 
-    state.lastSuccessAt = ctx.syncedAt;
-    state.lastError = errors.length > 0 ? `${errors.length} item(s) failed: ${errors[0]}` : undefined;
+    const partial = errors.length > 0;
+    if (partial) state.lastPartialAt = ctx.syncedAt;
+    else state.lastSuccessAt = ctx.syncedAt;
+    state.authRequired = false;
+    state.lastAuthErrorAt = undefined;
+    state.lastError = partial ? `${errors.length} item(s) failed: ${errors[0]}` : undefined;
     state.counts = { days, activities, files };
     await saveState(env, state);
     return {
-      status: "ok",
+      status: partial ? "partial" : "ok",
       days,
       activities,
       files,
-      ...(errors.length > 0 && { errors: errors.slice(0, 10) }),
+      ...(partial && { errors: errors.slice(0, 10) }),
     };
   } catch (error) {
+    if (isAuthError(error)) {
+      state.authRequired = true;
+      state.lastAuthErrorAt = ctx.syncedAt;
+    }
     state.lastError = message(error);
     await saveState(env, state);
     return { status: "error", reason: state.lastError };
   } finally {
     await releaseLock(env);
   }
+}
+
+function isAuthError(error: unknown): boolean {
+  if (error instanceof GoogleAuthError) return error.status === 400 || error.status === 401;
+  if (error instanceof DriveError) return error.status === 401;
+  return false;
 }
 
 async function fetchDaily(garmin: GarminClient, date: string): Promise<DailyData> {
@@ -240,11 +275,12 @@ async function syncActivity(
   activity: Row,
   ctx: SyncContext,
   errors: string[],
-): Promise<void> {
+): Promise<boolean> {
   const id = activityId(activity);
-  if (!id) return;
+  if (!id) return true;
   const detail = await safeGet(garmin, `/activity-service/activity/${id}`);
   let fit = null;
+  let fitComplete = true;
   try {
     const bytes = await garminRetry(() => garmin.getBytes(`/download-service/files/activity/${id}`));
     const file = unzipActivity(bytes).find(({ name }) => /\.fit$/i.test(name));
@@ -257,13 +293,19 @@ async function syncActivity(
       });
     }
   } catch (error) {
-    if (statusOf(error) !== 404) errors.push(`activity ${id} FIT: ${message(error)}`);
+    if (statusOf(error) !== 404) {
+      errors.push(`activity ${id} FIT: ${message(error)}`);
+      // Do not mark the activity as synced: the next run retries it, and the
+      // activity files are idempotent.
+      fitComplete = false;
+    }
   }
   const data: ActivityData = { activity, detail, fit };
   const date = activityDate(activity);
   await drive.upload(`activities/${date}_${id}.md`, renderActivity(data, ctx), "text/markdown");
   await drive.upload(`activities/details/${id}.json`, renderActivityDetails(data, ctx), "application/json");
   await drive.upload(`activities/splits/${id}.csv`, renderSplitsCsv(fit), "text/csv");
+  return fitComplete;
 }
 
 async function safeGet(garmin: GarminClient, path: string, query?: Record<string, string>): Promise<Row | null> {
